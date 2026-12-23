@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scanAmountIn, totals, withCurrentPrices, type SavedPage } from '../src/collection/store';
+import { holdings, scanAmountIn, totals, withCurrentPrices, type SavedPage } from '../src/collection/store';
 import type { PriceService } from '../src/prices/service';
 import type { Quote } from '../src/recognition/value';
 
@@ -33,6 +33,8 @@ describe('collection prices', () => {
     const card = (number: number, low: number, high: number): SavedPage['cards'][number] => ({ number, identity: `pokemon:en:c${number}`, name: 'C', cardId: `c${number}`,
       state: 'confirmed', languageAssumed: true, checkedByUser: false, value: { currency: 'EUR', preferred: low, low, high, cue: false }, thumb: null });
     expect(totals([page([card(1, 2, 2), card(2, 1, 5)])])).toMatchObject({ confirmed: 2, provisionalHigh: 5 });
+    // The value history covers the same cards.
+    expect(holdings([page([card(1, 2, 2), card(2, 1, 5)]), page([card(1, 2, 2)])])).toEqual([{ id: 'pokemon:en:c1', amount: 2, converted: false }, { id: 'pokemon:en:c1', amount: 2, converted: false }]);
   });
 
   it('keeps a missing current price unknown, never zero', async () => {

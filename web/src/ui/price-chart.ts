@@ -1,5 +1,5 @@
-// Price history of one card: a single line with its value and date under the finger or pointer.
-import type { PricePoint, PriceSeries } from '../prices/history';
+// Price history of one card or value history of many: a single line with its value and date under the finger or pointer.
+import type { PricePoint, PriceSeries, ValueSeries } from '../prices/history';
 import { formatMoney } from '../recognition/value';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -39,7 +39,7 @@ function text(cls: string, value: string): HTMLElement {
   return node;
 }
 
-export function priceChart(series: PriceSeries): HTMLElement {
+export function priceChart(series: PriceSeries, what: 'price' | 'value' = 'price'): HTMLElement {
   const points = layout(series.points);
   const first = points[0], last = points[points.length - 1];
   const amounts = points.map((p) => p.amount);
@@ -51,13 +51,13 @@ export function priceChart(series: PriceSeries): HTMLElement {
   const since = `since ${day(first.date)}`;
   // One line at every width, so the plot never moves under the finger.
   const readout = text('k', since);
-  head.append(text('k', `${series.market} price`), readout);
+  head.append(text('k', `${series.market} ${what}`), readout);
 
   const plot = document.createElement('div');
   plot.className = 'phplot';
   plot.tabIndex = 0;
   plot.setAttribute('role', 'slider');
-  plot.setAttribute('aria-label', `${series.market} price ${since}. Low ${money(Math.min(...amounts))}, high ${money(Math.max(...amounts))}`);
+  plot.setAttribute('aria-label', `${series.market} ${what} ${since}. Low ${money(Math.min(...amounts))}, high ${money(Math.max(...amounts))}`);
   plot.setAttribute('aria-valuemin', '0');
   plot.setAttribute('aria-valuemax', String(points.length - 1));
   const chart = svg('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
@@ -113,6 +113,29 @@ export function priceHistoryBlock(id: string, load: (id: string) => Promise<Pric
   const slot = document.createElement('div');
   slot.className = 'phslot';
   load(id).then((series) => { if (series) slot.append(priceChart(series)); }, () => { /* no history: the current price stays shown */ });
+  return slot;
+}
+
+/** How the line of many cards is made up: which cards, which start later, and a market other than the selected one. */
+export function valueNote(s: ValueSeries, selected: string): string {
+  return [
+    s.cards === 1 ? 'The card counted in this value, at past prices.' : `The ${s.cards} cards counted in this value, at past prices.`,
+    s.late ? `${s.late} ${s.late === 1 ? 'has' : 'have'} no price that far back and ${s.late === 1 ? 'counts' : 'count'} at the first known one.` : '',
+    s.currency === selected ? '' : `Shown in ${s.currency} because there are too few ${selected} prices yet.`,
+  ].filter(Boolean).join(' ');
+}
+
+/** The value history opened by tapping a total: unlike a card's block, it says so when there is none. */
+export function valueHistoryBlock(currency: string, load: () => Promise<ValueSeries | null>): HTMLElement {
+  const slot = document.createElement('div');
+  slot.className = 'phslot';
+  slot.setAttribute('aria-live', 'polite');
+  const wait = text('wait', 'Loading price history…');
+  const spin = text('spin', '');
+  wait.prepend(spin);
+  slot.append(wait);
+  load().then((series) => slot.replaceChildren(...(series ? [priceChart(series, 'value'), text('k', valueNote(series, currency))] : [text('k', 'No price history for these cards yet.')])),
+    () => slot.replaceChildren(text('k', 'The price history could not be loaded. Tap the value twice to try again.')));
   return slot;
 }
 

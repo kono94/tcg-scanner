@@ -96,6 +96,13 @@ export function summarizeValue(match: MatchResult, quotes: ReadonlyMap<string, Q
   };
 }
 
+/** An amount in another currency at the snapshot's exchange rate; null without a rate. */
+export function convertAmount(amount: number, from: string, to: string, usdToEur: number | null): number | null {
+  if (from === to) return amount;
+  if (!usdToEur) return null;
+  return from === 'USD' && to === 'EUR' ? amount * usdToEur : from === 'EUR' && to === 'USD' ? amount / usdToEur : null;
+}
+
 export function formatMoney(amount: number, currency: string, estimated = false): string {
   const symbol = currency === 'USD' ? '$' : currency === 'EUR' ? '€' : currency + ' ';
   const digits = amount < 10 ? 2 : 0;

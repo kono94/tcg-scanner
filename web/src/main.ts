@@ -222,6 +222,7 @@ export class App {
       settings: () => { this.cancelCameraOpen(); this.overlay = 'settings'; this.render(); },
       theme: () => this.toggleTheme(),
       priceHistory: (id) => this.prices.history(id),
+      valueHistory: (cards) => this.prices.valueHistory(cards),
       select: (id) => this.open(id),
       viewerMode: (mode) => { this.viewerMode = mode; this.render(); },
       compare: (family) => { this.compare = family; this.render(); },

@@ -53,6 +53,13 @@ Quote basis per market:
 - Details show the 7-day average against the 30-day price and the price history. A history
   line never mixes markets, sources or converted prices. It uses the selected market once that
   has 8 prices, otherwise the fuller one, and names the market it shows.
+- Tapping the value of the collection, a binder or a page shows its history: the cards counted in
+  that value now (every copy, not the cards owned back then) at their own past prices. It uses the
+  market that holds the history of most of the value. Cards without prices there are converted at
+  today's rate, so this line can mix sources. It starts once half of the value has a price. A card
+  first priced later counts at its first known price until then, and a gap keeps the last price, so
+  the line moves with prices only, never because a price is missing. The note below it says how many
+  cards start later and when another market is shown.
 
 ## Value presentation
 

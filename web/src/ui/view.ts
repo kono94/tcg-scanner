@@ -8,15 +8,15 @@ import type { BundleManifest } from '../inference/protocol';
 import { Catalog, gameName, isArtwork, languageName, versionsOf, type CatalogCard } from '../recognition/catalog';
 import type { Hit } from '../recognition/gallery';
 import { candidates, displayCard, dominantGame, type Candidate, type MatchResult } from '../recognition/policy';
-import type { PriceSeries } from '../prices/history';
+import type { Holding, PriceSeries, ValueSeries } from '../prices/history';
 import { formatMoney, formatQuote, formatRange, type ValueSummary } from '../recognition/value';
-import { priceHistoryBlock, trendText } from './price-chart';
+import { priceHistoryBlock, trendText, valueHistoryBlock } from './price-chart';
 import { pageCounts, type AttentionReason, type CardInstance, type PageState } from '../session/page';
 import type { Quad } from '../vision/image';
 import { bracketPath, centroid, mapQuad, PREVIEW_ZOOM, quadMatrix3d, rectQuad, zoomedFit, type ContainFit } from './geometry';
 import type { Geometry, Presenter } from './presenter';
 import type { Settings } from './settings';
-import { languageMatters, savedNeedsUser, scanAmountIn, totals, type SavedCard, type SavedPage, type ScanSession, type Totals } from '../collection/store';
+import { holdings, languageMatters, pricedId, savedNeedsUser, savedValue, scanAmountIn, totals, type SavedCard, type SavedPage, type ScanSession, type Totals } from '../collection/store';
 import type { BatchStatus } from '../batch/session';
 import { confirmDialog, promptDialog } from './dialog';
 import type { InstallHint } from './install';
@@ -115,6 +115,8 @@ export interface Handlers {
   theme(): void;
   /** Price series of one version, for its details. */
   priceHistory(id: string): Promise<PriceSeries | null>;
+  /** What a page, a binder or the collection was worth over time. */
+  valueHistory(cards: readonly Holding[]): Promise<ValueSeries | null>;
   select(id: string | null): void;
   viewerMode(mode: ViewerMode): void;
   compare(family: string | null): void;
@@ -220,6 +222,7 @@ const ICONS = {
   home: icon('<path d="M2.8 8.3 9 3l6.2 5.3v6.4a1 1 0 0 1-1 1H11.2v-4.4H6.8v4.4H3.8a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>'),
   share: icon('<path d="M9 1.8v9.4M5.9 4.7 9 1.8l3.1 2.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.3 7.3H4.6a1 1 0 0 0-1 1v6.9a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1V8.3a1 1 0 0 0-1-1h-1.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>', 16),
   scan: icon('<path d="M2.5 6V3.5a1 1 0 0 1 1-1H6M12 2.5h2.5a1 1 0 0 1 1 1V6M15.5 12v2.5a1 1 0 0 1-1 1H12M6 15.5H3.5a1 1 0 0 1-1-1V12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="6" y="5" width="6" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/>'),
+  trend: icon('<path d="M2.5 13.5 7 8.5l3 2.8 5.5-6.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>', 14),
   stack: icon('<rect x="3" y="5" width="9" height="11" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 2.5h7.5a1 1 0 0 1 1 1V13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>'),
   shutter: icon('<circle cx="9" cy="9" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="9" cy="9" r="3.6" fill="currentColor"/>'),
   rescan: icon('<path d="M3.5 9a5.5 5.5 0 1 0 1.7-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M3.5 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'),
@@ -1042,6 +1045,8 @@ export class View {
   private newBinderName = '';
   /** Settings view state: the Advanced section is open. */
   private advancedOpen = false;
+  /** Collection view state: values whose history is open ('all', a binder id or a page key). */
+  private readonly openValues = new Set<string>();
   private last: { s: AppSnapshot; catalog: Catalog; presenter: Presenter } | null = null;
 
   /** Redraw after a change of view-only state (no app state changed). */
@@ -1275,11 +1280,6 @@ export class View {
     return sheet;
   }
 
-  /** Current value of a saved card (today's snapshot), else its scan-time value. */
-  private savedValue(c: SavedCard) {
-    return c.current !== undefined ? c.current : c.value;
-  }
-
   private collectionScreen(s: AppSnapshot, catalog: Catalog): HTMLElement {
     const wrap = el('div', 'screen collection');
     if (s.error) wrap.append(el('p', 'err', s.error));
@@ -1297,10 +1297,9 @@ export class View {
       const back = el('button', 'back');
       back.innerHTML = ICONS.back + ' Collection';
       back.onclick = () => this.handlers.openSaved(null);
-      const t = totals([open]);
       wrap.append(back, el('h1', 'title', `Page ${open.pageNumber}`),
         el('div', 'sub', `${binderName(open.sessionId)} · ${new Date(open.savedAt).toLocaleDateString()} · ${plural(open.cards.length, 'card')}${open.partial ? ' · partial' : ''}`));
-      wrap.append(this.totalsRow(t, money));
+      wrap.append(...this.totalsRow([open], open.key, `page ${open.pageNumber}`));
       const list = el('div', 'clist');
       for (const c of open.cards) {
         list.append(swipeToDelete(this.savedRow(c, `card ${c.number}`, s, () => this.handlers.openSavedCard(open.key, c.number)),
@@ -1335,7 +1334,7 @@ export class View {
       return wrap;
     }
     const all = totals(pages);
-    wrap.append(el('div', 'sub', `${plural(all.cards, 'card')} · ${all.identified} identified · ${plural(new Set(pages.map((p) => p.sessionId)).size, 'binder')}`), this.totalsRow(all, money));
+    wrap.append(el('div', 'sub', `${plural(all.cards, 'card')} · ${all.identified} identified · ${plural(new Set(pages.map((p) => p.sessionId)).size, 'binder')}`), ...this.totalsRow(pages, 'all', 'the collection'));
     const seg = el('div', 'seg views');
     for (const [view, label] of [['binders', 'Binders'], ['cards', 'All cards']] as const) {
       const b = el('button', s.collection.view === view ? 'on' : '', label);
@@ -1355,7 +1354,7 @@ export class View {
         chips.append(b);
       }
       wrap.append(chips);
-      const amount = (c: SavedCard) => { const v = this.savedValue(c); return v ? v.preferred ?? v.high ?? v.low ?? -1 : -1; };
+      const amount = (c: SavedCard) => { const v = savedValue(c); return v ? v.preferred ?? v.high ?? v.low ?? -1 : -1; };
       const shown = (s.collection.filter === 'check' ? check : entries).sort((a, b) => amount(b.c) - amount(a.c));
       const list = el('div', 'clist');
       for (const { p, c } of shown) {
@@ -1377,7 +1376,8 @@ export class View {
         // Name and value on one line, details below, then the binder's actions in one row.
         const summary = el('div', 'session-summary');
         const line = el('div', 'session-line');
-        line.append(el('div', 'sn', name), el('div', 'cv', t.confirmed ? money(t.confirmed, t.currency) : '—'));
+        const value = this.valueWithHistory(t, list, id, name, 'cv');
+        line.append(el('div', 'sn', name), value.amount);
         summary.append(line, el('div', 'k', `${day.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} · ${plural(list.length, 'page')} · ${plural(t.cards, 'card')}`));
         const actions = el('div', 'session-actions');
         const resume = el('button', 'ghost', 'Continue scanning');
@@ -1398,7 +1398,7 @@ export class View {
           if (await confirmDialog({ title: `Delete “${name}”?`, message: `Its ${plural(list.length, 'saved page')} and ${plural(t.cards, 'card')} are removed from this browser. This cannot be undone.`, confirm: 'Delete binder', danger: true })) this.handlers.deleteSession(id);
         };
         actions.append(resume, rename, del);
-        head.append(summary, actions);
+        head.append(summary, value.history, actions);
         wrap.append(head);
         for (const p of list) {
           const b = el('button', 'prow');
@@ -1416,7 +1416,7 @@ export class View {
       }
       wrap.append(el('p', 'note', 'Swipe a page left to delete it.'));
     }
-    wrap.append(el('p', 'note', `Prices: ${s.priceDescription}. ≈ is converted from the other market. “Still to check” is the highest plausible price of cards whose version is open. Unknown prices are never counted as zero.`));
+    wrap.append(el('p', 'note', `Prices: ${s.priceDescription}. ≈ is converted from the other market. “Still to check” is the highest plausible price of cards whose version is open. Unknown prices are never counted as zero. Tap a total to see its history.`));
     return wrap;
   }
 
@@ -1432,7 +1432,7 @@ export class View {
     k.append([c.cardId, detail, c.checkedByUser ? 'checked by you' : ''].filter(Boolean).join(' · '));
     info.append(el('div', 'cn2', c.name ?? savedLabel(c)), k);
     row.append(info);
-    const v = this.savedValue(c);
+    const v = savedValue(c);
     const cv = el('div', 'cv', !v ? (c.identity ? 'unknown' : '—') : v.preferred !== null ? formatMoney(v.preferred, v.currency, v.converted) + (v.cue ? ' *' : '') : 'unknown');
     // Scan-time value as history, in today's currency (exchange rate of the snapshot).
     const then = v && c.current ? scanAmountIn(c.value, v.currency, s.collection.usdToEur) : null;
@@ -1484,13 +1484,13 @@ export class View {
     } else {
       wrap.append(el('div', 'k', [`Page ${page.pageNumber} · card ${saved.number}`, saved.checkedByUser ? 'checked by you' : saved.identity ? 'matched by the scanner' : savedLabel(saved),
         saved.languageAssumed ? `${languageName(s.settings.preferredLanguage)} assumed` : ''].filter(Boolean).join(' · ')));
-      const v = this.savedValue(saved);
+      const v = savedValue(saved);
       if (v?.preferred != null) {
         wrap.append(el('div', 'big', formatMoney(v.preferred, v.currency, v.converted)));
         const trend = trendText(v.preferred, v.avg7, v.currency);
         if (trend) wrap.append(el('div', 'k', trend));
       }
-      const priced = saved.preferredId === undefined ? saved.identity : saved.preferredId;
+      const priced = pricedId(saved);
       if (priced) wrap.append(priceHistoryBlock(priced, this.handlers.priceHistory));
       // Versions of the current artwork: one tap (or pick) confirms the exact version.
       const family = current ? catalog.family(current.id) : [];
@@ -1658,13 +1658,34 @@ export class View {
     return input;
   }
 
-  private totalsRow(t: Totals, money: (v: number, c: string) => string): HTMLElement {
+  /** Totals of saved pages, and the slot below them for the history of their value. */
+  private totalsRow(pages: readonly SavedPage[], scope: string, name: string): HTMLElement[] {
+    const t = totals(pages);
     const tot = el('div', 'tot');
-    const cell = (label: string, value: string) => { const d = el('div'); d.append(el('div', 'k', label), el('div', 'tv', value)); return d; };
-    tot.append(cell('Value', t.confirmed ? money(t.confirmed, t.currency) : '—'),
-      cell('Still to check', t.provisionalHigh || t.provisionalOpen ? `up to ${t.provisionalOpen ? '?' : money(t.provisionalHigh, t.currency)}` : '—'),
-      cell('No price', String(t.unpriced)));
-    return tot;
+    const cell = (label: string, value: HTMLElement) => { const d = el('div'); d.append(el('div', 'k', label), value); return d; };
+    const value = this.valueWithHistory(t, pages, scope, name, 'tv');
+    tot.append(cell('Value', value.amount),
+      cell('Still to check', el('div', 'tv', t.provisionalHigh || t.provisionalOpen ? `up to ${t.provisionalOpen ? '?' : formatMoney(t.provisionalHigh, t.currency)}` : '—')),
+      cell('No price', el('div', 'tv', String(t.unpriced))));
+    return [tot, value.history];
+  }
+
+  /** The confirmed value as a button that opens its history in `history`; plain text while there is no value. */
+  private valueWithHistory(t: Totals, pages: readonly SavedPage[], scope: string, name: string, cls: string): { amount: HTMLElement; history: HTMLElement } {
+    const history = el('div', 'valuehistory');
+    if (!t.confirmed) return { amount: el('div', cls, '—'), history };
+    const worth = formatMoney(t.confirmed, t.currency);
+    const amount = el('button', `${cls} valuebtn`, worth);
+    amount.insertAdjacentHTML('beforeend', ICONS.trend);
+    amount.setAttribute('aria-label', `Value of ${name}: ${worth}. Price history`);
+    const show = () => {
+      const open = this.openValues.has(scope);
+      amount.setAttribute('aria-expanded', String(open));
+      history.replaceChildren(...(open ? [valueHistoryBlock(t.currency, () => this.handlers.valueHistory(holdings(pages)))] : []));
+    };
+    amount.onclick = () => { if (!this.openValues.delete(scope)) this.openValues.add(scope); show(); };
+    show();
+    return { amount, history };
   }
 
   private valueBlock(card: CardInstance, m: MatchResult, catalog: Catalog): HTMLElement[] {

@@ -155,6 +155,13 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .phrule[hidden] { display: none; }
 .phdot { position: absolute; width: 8px; height: 8px; margin: -6px 0 0 -6px; border: 2px solid var(--bg); border-radius: 50%; background: var(--ink); box-sizing: content-box; pointer-events: none; }
 .phfoot { font: 400 10.5px var(--mono); color: var(--muted); }
+/* A total that opens its history: laid out like the plain text, with a larger area to tap. */
+.valuebtn { position: relative; display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; line-height: inherit; cursor: pointer; }
+.valuebtn::after { content: ''; position: absolute; inset: -13px -10px; }
+.valuebtn svg { flex: none; color: var(--muted); }
+.valuebtn[aria-expanded="true"] svg { color: var(--ink); }
+.valuehistory .phslot { padding-bottom: 8px; }
+.valuehistory .phslot > .k { display: block; margin-top: 8px; line-height: 1.5; }
 .cuebox { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; font-size: 13px; line-height: 1.5; color: var(--ink2); display: flex; gap: 10px; }
 .cuebox svg { flex: none; margin-top: 4px; }
 .cue-i { color: var(--cue); } .att-i { color: var(--att); }

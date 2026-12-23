@@ -3,7 +3,8 @@
 // Saving the same page generation again replaces it: quantities never double.
 import { Catalog } from '../recognition/catalog';
 import { displayCard, type MatchResult } from '../recognition/policy';
-import type { ValueSummary } from '../recognition/value';
+import { convertAmount, type ValueSummary } from '../recognition/value';
+import type { Holding } from '../prices/history';
 import type { PriceService } from '../prices/service';
 import { deletePageCrops, encodeBitmap, putCrops } from './crops';
 import type { PageState } from '../session/page';
@@ -357,6 +358,11 @@ export async function savePage(page: PageState, catalog: Catalog, displayCrop?: 
   return writePage(saved);
 }
 
+/** The version a saved card is priced as; null while its version is open. */
+export function pricedId(c: SavedCard): string | null {
+  return c.preferredId === undefined ? c.identity : c.preferredId;
+}
+
 /**
  * Current values of saved cards: every card is priced again from the current prices in the
  * selected market (own quotes first, otherwise converted from the other market).
@@ -373,7 +379,7 @@ export async function withCurrentPrices(pages: SavedPage[], prices: PriceService
       const versions = versionsOf(c);
       const found = versions.map((id) => quotes.get(id) ?? null);
       const priced = found.filter((q) => q !== null);
-      const preferred = quotes.get(c.preferredId === undefined ? c.identity : c.preferredId ?? '') ?? null;
+      const preferred = quotes.get(pricedId(c) ?? '') ?? null;
       const amounts = priced.map((q) => q.amount);
       const complete = priced.length === versions.length;
       const current: SavedValue | null = priced.length || currency ? {
@@ -392,10 +398,7 @@ export async function withCurrentPrices(pages: SavedPage[], prices: PriceService
 
 /** Scan-time amount in another currency, via the snapshot's exchange rate. */
 export function scanAmountIn(v: SavedValue | null, currency: string, usdToEur: number | null): number | null {
-  if (!v || v.preferred === null) return null;
-  if (v.currency === currency) return v.preferred;
-  if (!usdToEur) return null;
-  return v.currency === 'USD' && currency === 'EUR' ? v.preferred * usdToEur : v.currency === 'EUR' && currency === 'USD' ? v.preferred / usdToEur : null;
+  return !v || v.preferred === null ? null : convertAmount(v.preferred, v.currency, currency, usdToEur);
 }
 
 export interface Totals {
@@ -416,6 +419,25 @@ export function languageMatters(languageAssumed: boolean, v: { low: number | nul
   return languageAssumed && (v.low === null || v.high === null || v.low !== v.high);
 }
 
+/** The current value of a saved card (today's prices), else its scan-time value. */
+export function savedValue(c: SavedCard): SavedValue | null {
+  return c.current !== undefined ? c.current : c.value;
+}
+
+/** The amount a card adds to the confirmed value; null while its version or price is open. */
+function confirmedAmount(c: SavedCard): number | null {
+  const v = c.identity ? savedValue(c) : null;
+  return v && !v.cue && !languageMatters(c.languageAssumed, v) ? v.preferred : null;
+}
+
+/** The cards behind the confirmed value of `totals`, one entry per physical card. */
+export function holdings(pages: readonly SavedPage[]): Holding[] {
+  return pages.flatMap((p) => p.cards.flatMap((c) => {
+    const amount = confirmedAmount(c), id = pricedId(c);
+    return amount === null || !id ? [] : [{ id, amount, converted: !!savedValue(c)?.converted }];
+  }));
+}
+
 /** Confirmed values, provisional upper bounds and unpriced cards are kept apart (never summed together). */
 export function totals(pages: readonly SavedPage[]): Totals {
   const t: Totals = { cards: 0, identified: 0, confirmed: 0, provisionalHigh: 0, provisionalOpen: false, unpriced: 0, currency: 'USD' };
@@ -424,10 +446,11 @@ export function totals(pages: readonly SavedPage[]): Totals {
       t.cards++;
       if (!c.identity) continue;
       t.identified++;
-      const v = c.current !== undefined ? c.current : c.value;
+      const v = savedValue(c);
       if (!v || (v.preferred === null && v.low === null)) { t.unpriced++; continue; }
       t.currency = v.currency;
-      if (!v.cue && !languageMatters(c.languageAssumed, v) && v.preferred !== null) t.confirmed += v.preferred;
+      const amount = confirmedAmount(c);
+      if (amount !== null) t.confirmed += amount;
       else if (v.high === null) t.provisionalOpen = true;
       else t.provisionalHigh += v.high;
     }

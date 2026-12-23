@@ -1,6 +1,6 @@
 // Replaceable price service. Lookups are independent of recognition and never run in the camera loop.
 import type { Conversion, Quote } from '../recognition/value';
-import { HistoryLoader, pickSeries, type HistoryInfo, type PriceSeries } from './history';
+import { HistoryLoader, pickSeries, valueSeries, type HistoryInfo, type Holding, type PriceSeries, type ValueSeries } from './history';
 
 export interface PriceService {
   /** Quotes per identity; null means no quote (unknown, never zero). */
@@ -128,6 +128,13 @@ export class SnapshotPriceService implements PriceService {
   /** Price series of one version in the selected market, else in the other one; null when there is none. */
   async history(id: string): Promise<PriceSeries | null> {
     const { history } = await this.load();
-    return history ? pickSeries(await this.histories.series(id, history), this.market()) : null;
+    return history ? pickSeries((await this.histories.load([id], history)).get(id) ?? [], this.market()) : null;
+  }
+
+  /** What these cards were worth over time; null when there is no history yet. */
+  async valueHistory(holdings: readonly Holding[]): Promise<ValueSeries | null> {
+    const { history, fx } = await this.load();
+    if (!history) return null;
+    return valueSeries(holdings, await this.histories.load(holdings.map((h) => h.id), history), this.market(), fx?.USD_EUR ?? null);
   }
 }

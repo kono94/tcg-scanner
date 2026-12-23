@@ -78,6 +78,8 @@ with a one-line explanation, then Collection (its subtitle reads `€X · N card
 matched cards with a known price, unknown prices never counted), Settings, **New binder…**
 (optional name) and **Finish binder**. Binder headings in Collection show name and value,
 the details below, then **Continue scanning**, **Rename** and **Delete** in one row.
+Tapping the value of a binder, the whole collection or a page opens its value history
+(`valueSeries` in `src/prices/history.ts`, rules in `docs/MATCH_AND_VALUE_POLICY.md`).
 Confirmations and renaming use an in-app modal dialog (`src/ui/dialog.ts`, native
 `<dialog>`), not the browser's `confirm()`/`prompt()`.
 
@@ -284,6 +286,7 @@ Unit tests read fixtures from `models/browser-export/gpu-20261017` and the sibli
 - `src/ui/`: Darkroom view, crop-flight presenter, settings, screen history, install/standalone support.
 - `src/prices/`: replaceable price service. It reads the server's weekly prices (`/prices/latest.json`), falls
   back to the bundle's `prices.json` when they are missing or older, looks for newer ones when the app
-  returns to the foreground after six hours, and loads a card's history shard when its details open.
+  returns to the foreground after six hours, and loads history shards when a chart opens: one for a
+  card, those of all its cards for a binder or the collection (16 at a time, keeping only their series).
   Locally `/prices/` serves `runs/prices/data/public`, filled by
   `.env/bin/python deploy/scanner/price-service/card_prices.py once --data runs/prices/data --bundle web/public/bundle`.
