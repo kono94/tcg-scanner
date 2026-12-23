@@ -71,5 +71,6 @@ jobs:
         working-directory: deploy/scanner
         run: |
           docker compose ps
+          docker compose logs uploads | grep -oE '(GET|POST) /api/[a-z]+ [0-9]+$' | sort | uniq -c
           docker compose logs uploads | grep -E ' error |Traceback| 500$' && exit 1
           test "$(docker compose ps -q --status running | wc -l)" = 2
