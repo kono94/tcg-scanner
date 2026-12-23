@@ -36,11 +36,23 @@ preferences must not overwrite confirmed evidence or create another copy.
 
 Implemented valuation rule (2026-10-17): an assumed language makes a value
 provisional only when the card's language versions are priced differently (or one is
-unpriced). In the current bundled snapshot, every German Pokémon quote equals its
-English quote (17,790 pairs; Cardmarket all-language averages), so language is not
-currently a value factor, and such cards count as confirmed value. Finish (holo, reverse
-holo, 1st edition) is not modelled: each identity has one quote. The TCGdex price cache
-holds per-finish prices, which a later snapshot could expose. Condition is out of scope.
+unpriced). A German Pokémon card has the same quote as its English version (one
+Cardmarket product covers all languages), so language is not currently a value factor,
+and such cards count as confirmed value. Finish (holo, reverse holo, 1st edition) is not
+modelled: each identity has one quote per market, and its basis names the finish it came
+from. Condition is out of scope.
+
+Quote basis per market:
+
+- **EUR:** Cardmarket's 30-day average, else its trend price, else the same values of the
+  foil product line. Yu-Gi-Oh! has no EUR source and is converted from USD.
+- **USD:** TCGplayer's market price of the first priced finish in the order Normal, Holofoil,
+  Foil, Reverse Holofoil, 1st Edition Holofoil, 1st Edition, Unlimited Holofoil, Unlimited;
+  Yu-Gi-Oh! uses YGOPRODeck set prices.
+- A market without its own price shows the other one converted at the day's ECB rate, marked ≈.
+- Details show the 7-day average against the 30-day price and the price history. A history
+  line never mixes markets, sources or converted prices. It uses the selected market once that
+  has 14 prices, otherwise the fuller one, and names the market it shows.
 
 ## Value presentation
 

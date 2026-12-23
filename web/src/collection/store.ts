@@ -17,6 +17,8 @@ export interface SavedValue {
   cue: boolean;
   /** The preferred price is converted from the other currency. */
   converted?: boolean;
+  /** 7-day average of the preferred version (current values only). */
+  avg7?: number;
 }
 
 export interface SavedCard {
@@ -34,7 +36,7 @@ export interface SavedCard {
   checkVariant?: boolean;
   /** Value at scan time, in the market chosen then; null amounts are unknown (never zero). */
   value: SavedValue | null;
-  /** Value from the current bundled snapshot in the current market; computed on load, never stored. */
+  /** Value from the current prices in the current market; computed on load, never stored. */
   current?: SavedValue | null;
   /** Small JPEG data URL of the straightened crop. */
   thumb: string | null;
@@ -356,8 +358,8 @@ export async function savePage(page: PageState, catalog: Catalog, displayCrop?: 
 }
 
 /**
- * Current values of saved cards: every card is priced again from the bundled snapshot in the
- * currently selected market (own quotes first, otherwise converted from the other market).
+ * Current values of saved cards: every card is priced again from the current prices in the
+ * selected market (own quotes first, otherwise converted from the other market).
  */
 export async function withCurrentPrices(pages: SavedPage[], prices: PriceService): Promise<SavedPage[]> {
   const versionsOf = (c: SavedCard) => c.versions ?? (c.identity ? [c.identity] : []);
@@ -381,6 +383,7 @@ export async function withCurrentPrices(pages: SavedPage[], prices: PriceService
         high: complete && amounts.length ? Math.max(...amounts) : null,
         cue: (c.checkVariant ?? (c.versions ? false : !!c.value?.cue)) || !complete,
         converted: !!preferred?.converted,
+        avg7: preferred?.avg7,
       } : null;
       return { ...c, current };
     }),

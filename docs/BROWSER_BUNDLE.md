@@ -27,7 +27,7 @@ per-build re-export, so rebuilding with the same inputs gives the same bundle ve
   browser (WASM, int8 encoder) a Magician of Faith crop scores 0.824 against its artwork (0.827
   fp32 in Python); scoped to Pokémon + One Piece its best hit is 0.354, below the match threshold.
 - A match is an artwork with the printing open: every printing of the card is a plausible version.
-  Prices are YGOPRODeck set prices in USD for 12,362 of 44,658 printings (zero or missing prices stay
+  Prices are YGOPRODeck set prices in USD for about 12,360 of 44,658 printings (zero or missing prices stay
   unknown); EUR values are converted from them and marked ≈. Many Yu-Gi-Oh! ranges are therefore
   incomplete.
 - Users choose the games to recognize on Home/Settings (default Pokémon + One Piece), shown with

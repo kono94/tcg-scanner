@@ -14,7 +14,8 @@ import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'deploy/scanner/price-service')]
+import card_prices
 from training.recognition.backbone import sha256_file
 
 
@@ -39,7 +40,7 @@ def write_pose_fixture(weights: Path, onnx_path: Path, size: int):
     import onnxruntime as ort
     import torch
     from PIL import Image
-    from ultralytics.utils import ops
+    from ultralytics.utils import nms, ops
     from scripts.release.export_browser_models import letterbox
     scenes = sorted((ROOT / 'datasets/detection/parity-scenes-v4/annotations/val').glob('*.json'))
     meta = next(json.loads(f.read_text()) for f in scenes if len(json.loads(f.read_text())['instances']) >= 9)
@@ -47,7 +48,7 @@ def write_pose_fixture(weights: Path, onnx_path: Path, size: int):
     tensor, lb = letterbox(rgb, size)
     sess = ort.InferenceSession(str(onnx_path), providers=['CPUExecutionProvider'])
     output = sess.run(None, {sess.get_inputs()[0].name: tensor})[0]
-    pred = ops.non_max_suppression(torch.from_numpy(output.copy()), 0.25, 0.7, nc=1)[0]
+    pred = nms.non_max_suppression(torch.from_numpy(output.copy()), 0.25, 0.7, nc=1)[0]
     boxes = ops.scale_boxes((size, size), pred[:, :4].clone(), rgb.shape)
     kpts = ops.scale_coords((size, size), pred[:, 6:].view(len(pred), 4, 3).clone(), rgb.shape)
     out = ROOT / 'models/browser-export/corner-decoder-fixture'
@@ -106,10 +107,10 @@ def embed_back_references(manifest_path: Path, dataset: Path, encoder: Path, dim
 
 
 def load_enrolled(path: Path, encoder_sha256: str, dimension: int):
-    """Gallery rows, catalog entries and USD quotes of an enrolled game (scripts/catalog/enroll_yugioh_gallery.py).
+    """Gallery rows and catalog entries of an enrolled game (scripts/catalog/enroll_yugioh_gallery.py).
 
     Each artwork is a gallery row (`kind: artwork`, the printing left open); its family's printings are
-    catalog-only versions carrying the prices. Embeddings must come from this bundle's fp32 encoder.
+    catalog-only versions, priced from YGOPRODeck set prices. Embeddings must come from this bundle's fp32 encoder.
     """
     import numpy as np
     meta = json.loads(path.read_text())
@@ -132,15 +133,29 @@ def load_enrolled(path: Path, encoder_sha256: str, dimension: int):
     first_ref = {}
     for a in data['artworks']:
         first_ref.setdefault(a['family'], a['image'])
-    quotes = {}
     for p in data['printings']:
         cards.append({'id': p['id'], 'game': game, 'language': language, 'cardId': p['set_code'], 'name': p['name'],
                       'family': p['family'], 'finish': p['rarity'], 'printing': p['set_name'], 'ref': first_ref[p['family']]})
-        if p['price_usd'] is not None:
-            quotes[p['id']] = {'amount': p['price_usd'], 'basis': f"ygoprodeck:set_price {data['price_date']}"}
     info = {'game': game, 'rows': len(rows), 'artworks': len(data['artworks']), 'printings': len(data['printings']),
-            'priced_printings': len(quotes), 'enrollment_sha256': meta['enrollment_sha256'], 'price_source': data['price_source']}
-    return rows, list(meta['identities']), cards, quotes, info
+            'enrollment_sha256': meta['enrollment_sha256']}
+    return rows, list(meta['identities']), cards, info
+
+
+def build_price_map(cards: list[dict], products: dict[str, dict[str, int]]) -> dict:
+    """Catalog identity -> product id per price source, read by the daily price service."""
+    result = {source: {} for source in card_prices.SOURCES}
+    for card in cards:
+        identity, game = card['id'], card['game']
+        if game == 'yugioh':
+            if 'kind' not in card:  # printings; an artwork has no price of its own
+                result['ygoprodeck'][identity] = identity
+            continue
+        # Cardmarket lists one product for all languages: German Pokemon use the English card's.
+        english = f"pokemon:en:{card['cardId']}" if game == 'pokemon' and card['language'] == 'de' else identity
+        for source, key in ((f'cardmarket-{game}', english), (f'tcgplayer-{game}', identity)):
+            if key in products.get(source, {}):
+                result[source][identity] = products[source][key]
+    return {'schema_version': 1, 'products': result}
 
 
 def convert_detector_fp16(src: Path, dst: Path, evaluated: Path, fixtures: Path) -> None:
@@ -194,8 +209,8 @@ def main():
     parser.add_argument('--languages', default='en,de', help='catalog languages in the app (gallery rows of other languages are dropped)')
     parser.add_argument('--german-pokemon', type=Path, default=ROOT / 'datasets/sources/catalog/pokemon-de-tcgdex/cards.json',
                         help='saved TCGdex /v2/de/cards list: adds German Pokemon versions of enrolled artworks')
-    parser.add_argument('--prices', type=Path, default=ROOT / 'datasets/prices/prices.json',
-                        help='prices.json from scripts/release/update_prices.py (schema 2, USD + EUR markets)')
+    parser.add_argument('--prices', type=Path, default=ROOT / 'datasets/prices',
+                        help='product ids and price sources from scripts/release/update_prices.py')
     parser.add_argument('--encoder-int8', type=Path, help='dynamically quantized encoder for the WASM path')
     parser.add_argument('--fp16', action='store_true',
                         help='ship the fp16 encoder/detector from <export>/precision_report.json (scripts/release/compare_model_precisions.py)')
@@ -288,13 +303,12 @@ def main():
                                      f"min cosine to fp32 {e['fp16']['cosine_to_fp32']['min']}")
         fp16['detector']['parity'] = (f"{d['fp16']['found_within_5pct']}/{d['fp16']['cards']} held-out real cards found "
                                       f"(fp32 {d['fp32']['found_within_5pct']})")
-    enrolled_rows, enrolled_quotes, enrolled_info = [], {}, []
+    enrolled_rows, enrolled_info = [], []
     for path in args.enrolled:
-        rows, extra_ids, extra_cards, quotes, info = load_enrolled(path.resolve(strict=True), report['encoder']['sha256'], gallery['dimension'])
+        rows, extra_ids, extra_cards, info = load_enrolled(path.resolve(strict=True), report['encoder']['sha256'], gallery['dimension'])
         enrolled_rows.append(rows)
         gallery_ids += extra_ids
         cards += extra_cards
-        enrolled_quotes.update(quotes)
         enrolled_info.append(info)
     backs_manifest = None if args.no_backs else (args.backs or args.dataset / 'recognition/backs/manifest.json')
     backs = None
@@ -323,34 +337,11 @@ def main():
                                    **({'monochromeDark': True} if logo.get('monochrome_dark') else {})}
     (staging / 'catalog.json').write_text(json.dumps({'schema_version': 2, 'languages': sorted(languages),
                                                       'gallery_identities': gallery_ids, 'cards': cards}, separators=(',', ':')))
-    fresh = json.loads(prices_path.read_text())
-    if fresh.get('schema_version') != 2:
-        raise ValueError('Expected a schema 2 prices.json from scripts/release/update_prices.py')
-    known = {c['id'] for c in cards}
-    for name, market in fresh['markets'].items():
-        # Only catalog languages; German Pokemon reuse the Cardmarket quote (one product for all languages).
-        q = {k: v for k, v in market['quotes'].items() if k in known}
-        if name == 'EUR':
-            for c in cards:
-                en = f"pokemon:en:{c['cardId']}"
-                if c['language'] == 'de' and en in market['quotes']:
-                    q[c['id']] = {**market['quotes'][en], 'basis': market['quotes'][en]['basis'] + ' (Cardmarket, all languages)'}
-        if name == 'USD':
-            q.update(enrolled_quotes)
-        market['quotes'] = q
-    if enrolled_quotes:
-        fresh['markets']['USD']['source'] += '; YGOPRODeck set prices for Yu-Gi-Oh!'
-    # A version priced in only one market gets a converted estimate in the other, marked as such.
-    fx = fresh.get('fx')
-    if not fx:
-        raise ValueError('prices.json has no fx rate; rerun scripts/release/update_prices.py')
-    usd, eur = fresh['markets']['USD']['quotes'], fresh['markets']['EUR']['quotes']
-    for src, dst, src_name, rate in ((usd, eur, 'USD', fx['USD_EUR']), (eur, usd, 'EUR', 1 / fx['USD_EUR'])):
-        for ident, quote in list(src.items()):
-            if ident not in dst and not quote.get('converted'):
-                dst[ident] = {'amount': round(quote['amount'] * rate, 2), 'basis': quote['basis'],
-                              'converted': {'from': src_name, 'rate': round(rate, 5), 'date': fx['date'], 'source': fx['source']}}
-    (staging / 'prices.json').write_text(json.dumps(fresh, separators=(',', ':')))
+    # Fallback prices for a server without the daily price service, and the map that service reads.
+    price_map = build_price_map(cards, json.loads((prices_path / 'product-ids.json').read_text())['products'])
+    (staging / 'price-map.json').write_text(json.dumps(price_map, separators=(',', ':')))
+    prices = card_prices.compose(price_map, card_prices.load_sources(prices_path / 'sources'))
+    (staging / 'prices.json').write_text(json.dumps(prices, separators=(',', ':')))
     components = {name: report[name]['sha256'] for name in ('encoder', 'detector', 'gallery')}
     if int8:
         components['encoder_int8'] = int8['sha256']
@@ -360,6 +351,7 @@ def main():
         components['logos'] = hashlib.sha256(json.dumps(logos, sort_keys=True).encode()).hexdigest()
     components['catalog'] = sha256_file(staging / 'catalog.json')
     components['prices'] = sha256_file(staging / 'prices.json')
+    components['price_map'] = sha256_file(staging / 'price-map.json')
     version = hashlib.sha256(json.dumps(components, sort_keys=True).encode()).hexdigest()[:16]
     manifest = {
         'schema_version': 1, 'version': version, 'components': components,
@@ -378,7 +370,7 @@ def main():
         **({'logos': logos} if logos else {}),
         **({'enrolled': enrolled_info} if enrolled_info else {}),
         **({'backs': backs} if backs else {}),
-        'catalog': 'catalog.json', 'prices': 'prices.json',
+        'catalog': 'catalog.json', 'prices': 'prices.json', 'prices_date': prices['snapshot_date'],
         'thresholds_calibrated': False,
         'parity': {'encoder_min_cosine_vs_torch': report['encoder']['min_cosine_vs_torch_cpu'],
                    'detector_max_abs_diff_vs_torch': report['detector']['max_abs_diff_vs_torch_cpu'],
@@ -389,7 +381,7 @@ def main():
     if args.output.exists():
         shutil.rmtree(args.output)
     staging.rename(args.output)
-    print(json.dumps({'output': str(args.output), 'version': version, 'cards': len(cards), 'priced': len({*usd, *eur}),
+    print(json.dumps({'output': str(args.output), 'version': version, 'cards': len(cards), 'priced': len(prices['markets']['EUR']['quotes']), 'prices_date': prices['snapshot_date'],
                       'gallery_rows': len(gallery_ids), 'back_rows': backs['rows'] if backs else 0}))
 
 

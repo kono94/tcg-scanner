@@ -8,7 +8,7 @@ with the int8 encoder; both use the fp16 detector. Status: in use on phones; aut
 Thresholds are uncalibrated. The detector combines synthetic pretraining with AI-reviewed
 real-corner fine tuning; phone performance remains unverified.
 
-Current bundle `09304b03` (`web/public/bundle/manifest.json` records the full provenance):
+Current bundle `69ab4ce9` (`web/public/bundle/manifest.json` records the full provenance):
 encoder from `models/card-encoder/dinov2-arcface-gpu-20261017`, detector
 `models/corner-detector/corners-s640-v4-ft` at 640 px (box confidence 0.6), 24,038 English/German
 Pokémon and One Piece card rows, 14,777 English Yu-Gi-Oh! artwork rows and 7 card-back rows.
@@ -50,11 +50,11 @@ To build them yourself (defaults select the current GPU run and fine-tuned corne
   --export models/browser-export/gpu-20261017 \
   --encoder-int8 models/browser-export/gpu-20261017/encoder.int8.onnx --fp16 \
   --enrolled models/browser-export/gpu-20261017/enrolled/yugioh.json \
-  --prices datasets/prices/prices.json
+  --prices datasets/prices   # refresh first: scripts/release/update_prices.py
 # The export's detector.onnx is the current detector; --detector-weights <best.pt> replaces it
 # (re-exported per build, so the bundle version changes even for identical weights).
 # Yu-Gi-Oh! rows: scripts/catalog/enroll_yugioh_gallery.py (references into datasets/curated,
-# printings and YGOPRODeck set prices, fp32 embeddings into <export>/enrolled/).
+# printings, fp32 embeddings into <export>/enrolled/).
 # German Pokémon versions come from datasets/sources/catalog/pokemon-de-tcgdex/cards.json
 # (saved TCGdex /v2/de/cards; refetch it to pick up new German cards).
 # Game logos come from datasets/sources/catalog/game-logos (scripts/catalog/acquire_game_logos.py).
@@ -282,4 +282,8 @@ Unit tests read fixtures from `models/browser-export/gpu-20261017` and the sibli
 - `src/batch/`: batch workflow (capture → stored crops → background recognition queue persisted in the Collection).
 - `src/inference/`: worker protocol, worker, client.
 - `src/ui/`: Darkroom view, crop-flight presenter, settings, screen history, install/standalone support.
-- `src/prices/`: replaceable price service (bundled snapshot).
+- `src/prices/`: replaceable price service. It reads the server's daily prices (`/prices/latest.json`), falls
+  back to the bundle's `prices.json` when they are missing or older, looks for newer ones when the app
+  returns to the foreground after six hours, and loads a card's history shard when its details open.
+  Locally `/prices/` serves `runs/prices/data/public`, filled by
+  `.env/bin/python deploy/scanner/price-service/card_prices.py once --data runs/prices/data --bundle web/public/bundle`.

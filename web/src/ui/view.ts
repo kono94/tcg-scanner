@@ -8,7 +8,9 @@ import type { BundleManifest } from '../inference/protocol';
 import { Catalog, gameName, isArtwork, languageName, versionsOf, type CatalogCard } from '../recognition/catalog';
 import type { Hit } from '../recognition/gallery';
 import { candidates, displayCard, dominantGame, type Candidate, type MatchResult } from '../recognition/policy';
+import type { PriceSeries } from '../prices/history';
 import { formatMoney, formatQuote, formatRange, type ValueSummary } from '../recognition/value';
+import { priceHistoryBlock, trendText } from './price-chart';
 import { pageCounts, type AttentionReason, type CardInstance, type PageState } from '../session/page';
 import type { Quad } from '../vision/image';
 import { bracketPath, centroid, mapQuad, PREVIEW_ZOOM, quadMatrix3d, rectQuad, zoomedFit, type ContainFit } from './geometry';
@@ -111,6 +113,8 @@ export interface Handlers {
   captureNow(): void;
   settings(): void;
   theme(): void;
+  /** Price series of one version, for its details. */
+  priceHistory(id: string): Promise<PriceSeries | null>;
   select(id: string | null): void;
   viewerMode(mode: ViewerMode): void;
   compare(family: string | null): void;
@@ -1412,7 +1416,7 @@ export class View {
       }
       wrap.append(el('p', 'note', 'Swipe a page left to delete it.'));
     }
-    wrap.append(el('p', 'note', 'Prices: latest bundled snapshot in the market chosen in Settings (≈ converted from the other market). “Still to check” is the highest plausible price of cards whose version is open. Unknown prices are never counted as zero.'));
+    wrap.append(el('p', 'note', `Prices: ${s.priceDescription}. ≈ is converted from the other market. “Still to check” is the highest plausible price of cards whose version is open. Unknown prices are never counted as zero.`));
     return wrap;
   }
 
@@ -1481,7 +1485,13 @@ export class View {
       wrap.append(el('div', 'k', [`Page ${page.pageNumber} · card ${saved.number}`, saved.checkedByUser ? 'checked by you' : saved.identity ? 'matched by the scanner' : savedLabel(saved),
         saved.languageAssumed ? `${languageName(s.settings.preferredLanguage)} assumed` : ''].filter(Boolean).join(' · ')));
       const v = this.savedValue(saved);
-      if (v?.preferred != null) wrap.append(el('div', 'big', formatMoney(v.preferred, v.currency, v.converted)));
+      if (v?.preferred != null) {
+        wrap.append(el('div', 'big', formatMoney(v.preferred, v.currency, v.converted)));
+        const trend = trendText(v.preferred, v.avg7, v.currency);
+        if (trend) wrap.append(el('div', 'k', trend));
+      }
+      const priced = saved.preferredId === undefined ? saved.identity : saved.preferredId;
+      if (priced) wrap.append(priceHistoryBlock(priced, this.handlers.priceHistory));
       // Versions of the current artwork: one tap (or pick) confirms the exact version.
       const family = current ? catalog.family(current.id) : [];
       if (family.some(isArtwork)) wrap.append(printingPicker(versionsOf(family), saved.identity, (id) => this.handlers.savedChoose(id, true)));
@@ -1669,6 +1679,9 @@ export class View {
     const block = el('div', 'val');
     block.append(el('div', 'big', v.preferred ? formatQuote(v.preferred) : 'Value unknown'));
     block.append(el('div', 'k', [pref ? languageName(pref.language) + (m.languageAssumed ? ' assumed' : '') : '', v.source && v.asOf ? `${v.source.split(' (')[0]}, ${v.asOf}` : ''].filter(Boolean).join(' · ')));
+    const trend = v.preferred && trendText(v.preferred.amount, v.preferred.avg7, v.preferred.currency);
+    if (trend) block.append(el('div', 'k', trend));
+    if (pref) block.append(priceHistoryBlock(pref.id, this.handlers.priceHistory));
     // Other versions only when they could change the value.
     if (v.plausible > 1 && (v.high === null || v.low !== v.high)) {
       const r2 = el('div', 'vrow');

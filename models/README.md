@@ -13,7 +13,7 @@ to `runs/` (local scratch); a run moves here only when it replaces the current m
 | `browser-export/corner-decoder-fixture/` | raw detector output and Ultralytics-decoded corners for the TypeScript decoder test | `scripts/release/build_browser_bundle.py` |
 
 `web/public/bundle` (built by `scripts/release/build_browser_bundle.py` from these exports,
-the curated catalog and `datasets/prices/prices.json`) is what the browser downloads.
+the curated catalog and `datasets/prices/`) is what the browser downloads.
 Training evidence: [docs/RETRIEVAL_TRAINING.md](../docs/RETRIEVAL_TRAINING.md),
 [training/detection/README.md](../training/detection/README.md),
 [docs/BROWSER_BUNDLE.md](../docs/BROWSER_BUNDLE.md).

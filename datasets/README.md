@@ -14,13 +14,14 @@ datasets/
     phone/                 captures and decisions uploaded from the dev scanner
   review/                  AI review records that produced curated/
   detection/               corner-detector labels and fixtures
-  prices/prices.json       USD/EUR price snapshot copied into the bundle
+  prices/                  product-ids.json (gallery card → Cardmarket/TCGplayer product), sources/ (last
+                           fetched prices, the bundle's fallback) and archive/ (seed of the price history)
   reference-thumbnails/    small reference JPEGs served by the deployed scanner
 ```
 
 Data flows one way: `sources/` → proposals and review (`review/`) → `curated/` (and
 `staging/` for the rejects) → training, export and the browser bundle. Nothing in
-`curated/` is labeled by hand; see [AGENTS.md](../AGENTS.md) for the labeling rules.
+`curated/` is labeled by hand; see [training/AGENTS.md](../training/AGENTS.md) for the labeling rules.
 
 ## curated/ and staging/
 

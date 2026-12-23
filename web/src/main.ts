@@ -54,7 +54,7 @@ async function boot() {
     return;
   }
   const recognizer = new WorkerRecognizer(BUNDLE, manifest, identities, settings.preferWebGPU);
-  const prices = new SnapshotPriceService(`${BUNDLE}${manifest.prices}?v=${manifest.version}`, () => settings.priceMarket);
+  const prices = new SnapshotPriceService({ url: `${BUNDLE}${manifest.prices}?v=${manifest.version}`, date: manifest.prices_date }, () => settings.priceMarket);
   // Games to recognize: the selection, limited to games this bundle has (never empty).
   const bundleGames = manifest.games ?? [...new Set(catalog.games())];
   const games = () => {
@@ -221,6 +221,7 @@ export class App {
       captureNow: () => { if (this.settings.workflow === 'batch' && this.cycle.current === 'live') void this.captureBatch(true); },
       settings: () => { this.cancelCameraOpen(); this.overlay = 'settings'; this.render(); },
       theme: () => this.toggleTheme(),
+      priceHistory: (id) => this.prices.history(id),
       select: (id) => this.open(id),
       viewerMode: (mode) => { this.viewerMode = mode; this.render(); },
       compare: (family) => { this.compare = family; this.render(); },
@@ -1309,11 +1310,20 @@ export class App {
       this.cycle.pause();
       this.stopSampling();
       if (this.camera || this.cameraOpening) { this.hiddenStop = true; this.releaseCamera(); }
-    } else if (this.hiddenStop) {
+      return;
+    }
+    if (this.hiddenStop) {
       this.cycle.resume(performance.now());
       if (this.cycle.current === 'processing') this.cycle.rearm();
       this.render();
     }
+    // An installed app can stay open for days: pick up the prices published since.
+    void this.prices.refresh().then((newer) => {
+      if (!newer) return;
+      this.session.reprice();
+      this.reloadCollection();
+      this.render();
+    });
   }
 
   render() {

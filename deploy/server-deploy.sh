@@ -12,8 +12,8 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="${DEPLOY_DIR:-/opt/stacks/scanner/www}"
 KEEP="${DEPLOY_KEEP:-3}"
 DRY=""
-NODE_IMAGE="node:24-alpine"
-PY_IMAGE="python:3.12-alpine"
+NODE_IMAGE="node:26-alpine"
+PY_IMAGE="python:3.15-alpine"
 STORE="${DVC_STORE:-/opt/stacks/scanner/dvc-store}"
 STACK="${STACK_DIR:-/opt/stacks/scanner}"
 USER_ARGS=(-u "$(id -u):$(id -g)" -e HOME=/tmp)
@@ -45,12 +45,19 @@ echo "== stack"
 # the containers bind-mount single files, and a replaced file would leave them on the old one.
 CHANGED="$(rsync -rc --inplace --itemize-changes deploy/scanner/ "$STACK/" | awk '{print $2}')"
 cd "$STACK"
+# The price service runs as nobody and owns its data; Docker would create a missing mount as root.
+if [ ! -d prices/public ]; then
+  docker run --rm -v "$STACK:$STACK" -w "$STACK" "$PY_IMAGE" install -d -o 65534 -g 65534 prices prices/public
+fi
 docker compose pull -q          # also refreshes unchanged tags (base image security fixes)
 docker compose up -d --remove-orphans
 if grep -qx 'Caddyfile' <<<"$CHANGED"; then
-  docker compose exec -T scanner caddy reload --config /etc/caddy/Caddyfile
+  docker compose restart scanner   # its admin API is off, so `caddy reload` cannot work
 fi
 if grep -q '^upload-service/' <<<"$CHANGED"; then
   docker compose restart uploads
+fi
+if grep -q '^price-service/' <<<"$CHANGED"; then
+  docker compose restart prices
 fi
 docker compose ps --format '{{.Service}}: {{.Image}} ({{.Status}})'

@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,7 +32,8 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / 'deploy/scanner/price-service')]
+from card_prices import printing_id  # noqa: E402
 from training.recognition.backbone import sha256_file  # noqa: E402
 
 SOURCE = ROOT / 'datasets/sources/catalog/yugioh-en-ygoprodeck'
@@ -41,14 +41,6 @@ CURATED = ROOT / 'datasets/curated'
 EXPORT = ROOT / 'models/browser-export/gpu-20261017'
 BACKS = CURATED / 'recognition/backs/manifest.json'
 BACK_LIKE = 0.8
-
-
-def printing_id(card: dict) -> str | None:
-    code = (card.get('set_code') or '').strip()
-    rarity = re.sub(r'[^A-Za-z0-9+]', '', card.get('rarity_code') or '') or re.sub(r'[^A-Za-z0-9]', '', card.get('rarity') or '')
-    if not code or not rarity or ':' in code:
-        return None
-    return f'yugioh:en:{code}:{rarity}'
 
 
 def price(value) -> float | None:

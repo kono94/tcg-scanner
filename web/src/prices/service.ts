@@ -1,5 +1,6 @@
 // Replaceable price service. Lookups are independent of recognition and never run in the camera loop.
 import type { Conversion, Quote } from '../recognition/value';
+import { HistoryLoader, pickSeries, type HistoryInfo, type PriceSeries } from './history';
 
 export interface PriceService {
   /** Quotes per identity; null means no quote (unknown, never zero). */
@@ -11,39 +12,96 @@ export interface PriceService {
   usdToEur?(): Promise<number | null>;
 }
 
-type QuoteTable = Record<string, { amount: number; basis: string; converted?: Conversion }>;
+type QuoteTable = Record<string, { amount: number; basis: string; avg7?: number; converted?: Conversion }>;
 
-/** Schema 2 (scripts/release/update_prices.py): USD and EUR markets. */
+interface Market {
+  currency: string;
+  source: string;
+  /** Date of each provider's prices, by the first part of a quote's basis. */
+  as_of?: Record<string, string>;
+  quotes: QuoteTable;
+}
+
+/** Schema 2 (deploy/scanner/price-service/card_prices.py): USD and EUR markets. */
 interface SnapshotFile {
   schema_version: number;
   snapshot_date: string;
-  coverage?: Record<string, unknown>;
-  markets: Record<string, { currency: string; source: string; quotes: QuoteTable }>;
+  markets: Record<string, Market>;
   fx?: { USD_EUR: number; date: string; source: string };
+  history?: HistoryInfo;
 }
 
-/** Prices from the bundled static snapshot, loaded lazily once. */
+/** Served by the daily price job next to the app. */
+export const LIVE_PRICES = '/prices/latest.json';
+const LIVE_TIMEOUT_MS = 20_000;
+const REFRESH_AFTER_MS = 6 * 3600_000;
+
+async function fetchSnapshot(url: string, init?: RequestInit): Promise<SnapshotFile> {
+  const r = await fetch(url, init);
+  if (!r.ok) throw new Error(`Price snapshot unavailable (${r.status})`);
+  const f = (await r.json()) as SnapshotFile;
+  if (f.schema_version !== 2 || !f.snapshot_date || !f.markets) throw new Error('Unknown price snapshot format');
+  return f;
+}
+
+/**
+ * Today's prices from the server, or the snapshot in the model bundle when the server has none
+ * (local development, a failed request) or an older one. Loaded lazily; `refresh` updates an app
+ * that stays open for days.
+ */
 export class SnapshotPriceService implements PriceService {
   private file: Promise<SnapshotFile> | null = null;
-  description = 'Bundled price snapshot';
+  private loadedAt = 0;
+  private readonly histories = new HistoryLoader();
+  description = 'Price snapshot';
 
-  constructor(private readonly url: string, private readonly market: () => string = () => 'EUR') {}
+  constructor(
+    private readonly bundled: { url: string; date?: string },
+    private readonly market: () => string = () => 'EUR',
+    private readonly live: string | null = LIVE_PRICES,
+    // Wall clock: performance.now() may stand still while the device sleeps.
+    private readonly now: () => number = () => Date.now(),
+  ) {}
 
-  private table(f: SnapshotFile): { currency: string; source: string; quotes: QuoteTable } {
+  private table(f: SnapshotFile): Market {
     return f.markets[this.market()] ?? Object.values(f.markets)[0];
   }
 
+  private async fetchLive(): Promise<SnapshotFile> {
+    if (!this.live) throw new Error('No live prices');
+    const f = await fetchSnapshot(this.live, { cache: 'no-cache', signal: AbortSignal.timeout(LIVE_TIMEOUT_MS) });
+    if (this.bundled.date && f.snapshot_date < this.bundled.date) throw new Error('Live prices are older than the bundle');
+    return f;
+  }
+
   private load(): Promise<SnapshotFile> {
-    this.file ??= fetch(this.url).then((r) => {
-      if (!r.ok) throw new Error(`Price snapshot unavailable (${r.status})`);
-      return r.json() as Promise<SnapshotFile>;
-    }).then((f) => {
-      const t = this.table(f);
-      this.description = `${t.source}, ${f.snapshot_date}`;
-      return f;
-    });
-    this.file.catch(() => { this.file = null; });
+    if (!this.file) {
+      this.loadedAt = this.now();
+      const file = this.fetchLive().catch(() => fetchSnapshot(this.bundled.url));
+      this.file = file;
+      file.then((f) => this.describe(f), () => { if (this.file === file) this.file = null; });
+    }
     return this.file;
+  }
+
+  private describe(f: SnapshotFile) {
+    this.description = `${this.table(f).source}, ${f.snapshot_date}`;
+  }
+
+  /** Reload prices loaded hours ago. True when newer prices are in use now; failures keep the current ones. */
+  async refresh(): Promise<boolean> {
+    if (!this.file || this.now() - this.loadedAt < REFRESH_AFTER_MS) return false;
+    this.loadedAt = this.now();
+    try {
+      const [current, fresh] = await Promise.all([this.file, this.fetchLive()]);
+      if (fresh.snapshot_date <= current.snapshot_date) return false;
+      this.file = Promise.resolve(fresh);
+      this.histories.clear();
+      this.describe(fresh);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   currency(): string {
@@ -58,10 +116,18 @@ export class SnapshotPriceService implements PriceService {
     const file = await this.load();
     signal?.throwIfAborted();
     const t = this.table(file);
-    this.description = `${t.source}, ${file.snapshot_date}`;
+    this.describe(file);
     return new Map(ids.map((id) => {
       const q = t.quotes[id];
-      return [id, q ? { amount: q.amount, currency: t.currency, basis: q.basis, asOf: file.snapshot_date, source: t.source, converted: q.converted } : null];
+      if (!q) return [id, null];
+      const asOf = (!q.converted && t.as_of?.[q.basis.split(':')[0]]) || file.snapshot_date;
+      return [id, { amount: q.amount, currency: t.currency, basis: q.basis, asOf, source: t.source, avg7: q.avg7, converted: q.converted }];
     }));
+  }
+
+  /** Price series of one version in the selected market, else in the other one; null when there is none. */
+  async history(id: string): Promise<PriceSeries | null> {
+    const { history } = await this.load();
+    return history ? pickSeries(await this.histories.series(id, history), this.market()) : null;
   }
 }

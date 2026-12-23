@@ -125,7 +125,7 @@ describe('price service markets', () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async () => ({ ok: true, json: async () => file })) as unknown as typeof fetch;
     let market = 'EUR';
-    const s = new SnapshotPriceService('prices.json', () => market);
+    const s = new SnapshotPriceService({ url: 'prices.json' }, () => market, null);
     expect((await s.quotes(['a', 'b'])).get('a')).toMatchObject({ amount: 1.5, currency: 'EUR' });
     expect((await s.quotes(['b'])).get('b')).toBeNull();
     market = 'USD';

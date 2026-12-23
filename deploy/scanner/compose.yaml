@@ -1,5 +1,6 @@
-# The scanner is a static site (app, ONNX runtime, model bundle, reference thumbnails) plus a small
-# upload service for "Share scans to improve recognition" (captures and corrections for training).
+# The scanner is a static site (app, ONNX runtime, model bundle, reference thumbnails) plus two small
+# services: `uploads` for "Share scans to improve recognition" (captures and corrections for training)
+# and `prices`, which fetches card prices once a day and keeps their history.
 # deploy.sh uploads releases to ./www; `current` points at the live one (switched atomically).
 services:
   scanner:
@@ -8,11 +9,12 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro,z
       - ./www:/srv:ro,z
+      - ./prices/public:/prices:ro,z
     networks: [web, default]
 
   # Reached only through the scanner Caddy (/api/*); publishes no port. Stdlib Python, no build.
   uploads:
-    image: python:3.12-alpine
+    image: python:3.15-alpine
     restart: unless-stopped
     command: ["python", "-u", "/app/server.py"]
     user: "65534:65534"          # nobody; ./uploads must be writable by it (see deploy/README.md)
@@ -24,6 +26,31 @@ services:
     volumes:
       - ./upload-service/server.py:/app/server.py:ro,z
       - ./uploads:/data:z
+    networks: [default]
+
+  # Writes static files the scanner Caddy serves under /prices/; takes no requests. Stdlib Python, no build.
+  prices:
+    image: python:3.15-alpine
+    restart: unless-stopped
+    init: true
+    command: ["python", "-u", "/app/card_prices.py", "serve"]
+    user: "65534:65534"          # nobody; server-deploy.sh creates ./prices for it
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    environment:
+      RUN_AT: "05:00"            # UTC; Cardmarket publishes its daily files at about 01:45
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./price-service:/app:ro,z
+      - ./www:/srv:ro,z          # price-map.json of the live bundle
+      - ./prices:/data:z
+    healthcheck:
+      test: ["CMD", "python", "/app/card_prices.py", "health"]
+      interval: 10m
+      timeout: 30s
+      start_period: 15m
     networks: [default]
 
 networks:

@@ -17,6 +17,8 @@ export interface Quote {
   basis: string;
   asOf: string;
   source: string;
+  /** Average of the last 7 days, where the market publishes one. */
+  avg7?: number;
   /** Set when this market had no own price for the version. */
   converted?: Conversion;
 }

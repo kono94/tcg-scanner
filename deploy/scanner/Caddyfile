@@ -30,6 +30,12 @@
 		file_server
 	}
 
+	# Daily prices and their history, written by the `prices` service (deploy/scanner/price-service).
+	handle_path /prices/* {
+		root * /prices
+		file_server
+	}
+
 	# Training uploads (deploy/scanner/upload-service): captures and corrections, when the visitor allows it.
 	handle /api/* {
 		request_body {

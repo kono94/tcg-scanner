@@ -50,6 +50,30 @@ function referenceImages(): Plugin {
   };
 }
 
+/**
+ * Local-only: /prices/ from a local run of the price job (`card_prices.py once --data runs/prices/data
+ * --bundle web/public/bundle`). Without one it answers 404 and the app uses the bundled prices.
+ */
+function dailyPrices(): Plugin {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../runs/prices/data/public');
+  const handler: Connect.NextHandleFunction = (req, res, next) => {
+    if (!req.url?.startsWith('/prices/')) return next();
+    const file = resolve(root, decodeURIComponent(req.url.slice('/prices/'.length).split('?')[0]));
+    if (!file.startsWith(root + sep) || extname(file) !== '.json' || !existsSync(file)) {
+      res.statusCode = 404;
+      return res.end();
+    }
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Cache-Control', 'no-cache');
+    createReadStream(file).pipe(res);
+  };
+  return {
+    name: 'daily-prices',
+    configureServer: (server) => { server.middlewares.use(handler); },
+    configurePreviewServer: (server) => { server.middlewares.use(handler); },
+  };
+}
+
 /** Dev only: phones POST breadcrumbs/errors to /__log; appended to web/.logs/client.log. */
 function clientLog(): Plugin {
   const dir = resolve(dirname(fileURLToPath(import.meta.url)), '.logs');
@@ -145,7 +169,7 @@ function captures(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [referenceImages(), clientLog(), feedback(), captures()],
+  plugins: [referenceImages(), dailyPrices(), clientLog(), feedback(), captures()],
   define: { __APP_VERSION__: JSON.stringify(appVersion()) },
   server: { headers: isolation, host: '0.0.0.0', https },
   preview: { headers: isolation, host: '0.0.0.0', https },

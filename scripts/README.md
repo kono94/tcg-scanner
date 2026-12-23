@@ -29,7 +29,8 @@ project environment, for example `.env/bin/python scripts/release/update_prices.
 | | `build_browser_bundle.py` | content-versioned bundle → `web/public/bundle` |
 | | `evaluate_card_backs.py` | card-back rows against real fronts and held-out backs |
 | | `compare_model_precisions.py` | fp16 encoder/detector copies and fp32/fp16/int8 parity on real data |
-| | `update_prices.py` | USD/EUR price snapshot → `datasets/prices/prices.json` |
+| | `update_prices.py` | product ids and price sources for the bundle → `datasets/prices/` |
+| | `backfill_price_history.py` | one-off: weekly TCGplayer prices since February 2024 → `datasets/prices/archive/` |
 | | `build_ref_thumbnails.py` | deploy thumbnails → `datasets/reference-thumbnails` |
 | `maintenance/` | `relayout_2026_10.py` | one-off move of versioned data out of `runs/` (also for the GPU PC mirror) |
 

@@ -56,8 +56,9 @@ changing a tracked folder: `dvc add <folder>`, `dvc push`, commit the pointer.
 
 Detector datasets are Ultralytics YOLO pose (`kpt_shape: [4, 3]`, four ordered corners);
 recognition uses the JSON manifest in `datasets/curated/recognition/` with source-isolated
-splits. The price snapshot `datasets/prices/prices.json` comes from
-`scripts/release/update_prices.py` and is copied into each bundle.
+splits. The deployed scanner updates its prices daily on the server
+([deploy/README.md](deploy/README.md#daily-prices)); `scripts/release/update_prices.py` refreshes the
+product ids and the fallback prices of a new bundle in `datasets/prices/`.
 
 Before changing behavior read [AGENTS.md](AGENTS.md), [development priorities](docs/DEVELOPMENT.md),
 [scanner UX](docs/SCANNER_UX.md), [capture cycle](docs/CAPTURE_CYCLE.md) and the

@@ -2,8 +2,9 @@
 
 The scanner is a static site. Recognition runs in the visitor's browser; the server
 delivers the app, ONNX runtime, versioned model bundle and catalog thumbnails (loaded
-as needed), and a small upload service stores training uploads (captures and corrections)
-when visitors leave "Share scans to improve recognition" on. Bundle `c73c459e` models download as
+as needed), a small upload service stores training uploads (captures and corrections)
+when visitors leave "Share scans to improve recognition" on, and a price service refreshes card
+prices once a day. Bundle `c73c459e` models download as
 67 MB raw on WebGPU (fp16 encoder + fp16 detector) or 47 MB on WASM (int8 encoder + fp16
 detector); gallery, catalog, prices and runtime add to that. Actual
 transfer size depends on compression, execution provider and browser cache.
@@ -15,15 +16,17 @@ and publishes no ports itself.
 ```text
 internet ──443──> proxy (Caddy, certificates)
                     ├── scanner.lwenstrom.net ──> scanner:80  (Caddy, static files)
-                    │                               └── /api/* ──> uploads:8080 (training uploads)
+                    │                               ├── /api/* ──> uploads:8080 (training uploads)
+                    │                               └── /prices/* : files written by `prices`
                     └── tft.lwenstrom.net     ──> tft:<port>  (the TFT compose app)
 ```
 
 | Path on the VPS | From this repo | Purpose |
 | --- | --- | --- |
 | `/opt/stacks/proxy/` | `deploy/proxy/` | shared HTTPS proxy, one Caddyfile entry per domain |
-| `/opt/stacks/scanner/` | `deploy/scanner/` | static file server + upload service for the scanner |
+| `/opt/stacks/scanner/` | `deploy/scanner/` | static file server, upload service and price service for the scanner |
 | `/opt/stacks/scanner/uploads/` | upload service | training uploads: `captures/`, `feedback/` by UTC date |
+| `/opt/stacks/scanner/prices/` | price service | `public/` (served), `sources/` (last values), `archive/` (daily history) |
 | `/opt/stacks/scanner/www/releases/<release>/` | `deploy/deploy.sh` | built app + bundle, one folder per deploy |
 | `/opt/stacks/scanner/www/current` | `deploy/deploy.sh` | symlink to the live release |
 | `/opt/stacks/scanner/www/refs/` | `deploy/deploy.sh` | catalog thumbnails, shared by releases |
@@ -63,9 +66,9 @@ A pushed tag on this repo deploys **only the scanner**:
 3. `deploy-trigger` fetches, checks out the tag in `/opt/stacks/scanner/src` and runs `deploy/server-deploy.sh`.
    That script hard-links the bundle and thumbnails named by the `.dvc` pointers out of the store
    (`deploy/checkout-artifacts.py`, no DVC on the server), runs `npm ci && npm run build`
-   in `node:24-alpine`, and the same release/switch steps as `deploy.sh` (`deploy/release.sh`).
+   in `node:26-alpine`, and the same release/switch steps as `deploy.sh` (`deploy/release.sh`).
 4. It then copies `deploy/scanner/` over `/opt/stacks/scanner/` and runs `docker compose pull` and
-   `docker compose up -d` there, so image, Caddyfile and upload-service changes go live with the
+   `docker compose up -d` there, so image, Caddyfile, upload-service and price-service changes go live with the
    tag and base images are refreshed on every deploy. `github-deployer` needs write access to the
    stack files (group `deployers`, see the one-time setup under Training uploads).
 
@@ -112,10 +115,44 @@ deployed.
 **Rollback:** on the VPS, `cd /opt/stacks/scanner/www && ls releases` and
 `ln -sfn releases/<older> current.new && mv -Tf current.new current`.
 
-**New prices or models:** rebuild the bundle (`scripts/release/update_prices.py`,
-`scripts/release/build_browser_bundle.py`), check it locally, `dvc add web/public/bundle && dvc push`,
+**New models or cards:** rebuild the bundle (`scripts/release/update_prices.py` for product ids and
+fallback prices, then `scripts/release/build_browser_bundle.py`), check it locally, `dvc add web/public/bundle && dvc push`,
 commit the `.dvc` file, deploy. Visitors get the new bundle on their next visit; the app
 checks `bundle/manifest.json` on every start.
+
+## Daily prices
+
+The `prices` service (`scanner/price-service/card_prices.py`, stock `python:3.15-alpine`, no build)
+fetches every source once a day after 05:00 UTC (`RUN_AT`), writes static files to `prices/public/`
+and takes no requests. Visitors only read those files; they never contact the sources.
+
+| Source | Provides |
+| --- | --- |
+| Cardmarket price guides (public daily files) | EUR for Pokémon and One Piece |
+| TCGCSV (TCGplayer market prices; one sync per day allowed) | USD for Pokémon and One Piece |
+| YGOPRODeck | USD per Yu-Gi-Oh! printing |
+| frankfurter.dev (ECB rate) | EUR/USD conversion |
+
+- `/prices/latest.json` has the current prices, `/prices/history/<n>.json` the history (daily for 90 days,
+  one point per week before that) and `/prices/status.json` the last run with any errors.
+- The bundle's `price-map.json` says which product each card is. The service polls it, so a new release
+  with new cards is priced within five minutes without another download.
+- A source that fails, or returns less than 70 % of its previous prices, keeps its last values and is
+  tried again every hour. `docker compose ps` shows `prices` as unhealthy after 50 hours without an update.
+- `archive/` holds one compressed file per source and day for all single cards, also those not
+  enrolled yet: about 560 kB per day, 200 MB per year. It is the only copy of the euro history, because
+  Cardmarket publishes current values only. Back it up:
+  `rsync -a user@VPS:/opt/stacks/scanner/prices/archive/ datasets/prices/archive/`, then
+  `dvc add datasets/prices && dvc push`.
+
+A tag deploy creates `prices/` and starts the service. To seed the history of a new server from
+`datasets/prices/archive` (`user` needs Docker access; files already there are kept):
+
+```bash
+COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C datasets/prices -cf - archive | ssh user@VPS 'cd /opt/stacks/scanner && \
+  docker compose exec -T prices tar -C /data -xkf -'
+ssh user@VPS 'cd /opt/stacks/scanner && docker compose exec prices rm -f /data/public/status.json && docker compose restart prices'
+```
 
 ## Training uploads
 
@@ -123,7 +160,7 @@ checks `bundle/manifest.json` on every start.
 Settings. With it on, each capture with at least one detected card (`/api/capture`) and each
 correction (`/api/feedback`) is POSTed to the scanner origin. The scanner Caddy forwards
 `/api/*` to the `uploads` service (`scanner/upload-service/server.py`, stock
-`python:3.12-alpine`, no build), which validates JPEG/JSON, limits sizes (25 MB per request),
+`python:3.15-alpine`, no build), which validates JPEG/JSON, limits sizes (25 MB per request),
 allows 300 uploads per visitor per hour (`PER_CLIENT_PER_HOUR`) and stops accepting at 20 GB
 (`QUOTA_GB`, answers 507). It writes `uploads/{captures,feedback}/<UTC date>/<name>.jpg + .json`;
 automated test runs go to `*-tests/`. Visitor IPs are only used for the rate limit and are
