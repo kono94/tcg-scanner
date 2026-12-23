@@ -18,6 +18,25 @@ def sha256_file(path: str | Path) -> str:
     return digest.hexdigest()
 
 
+# DINOv2 attention layers: Transformers 4 name -> Transformers 5 name.
+LAYER_NAMES = {
+    '.attention.attention.query.': '.attention.q_proj.',
+    '.attention.attention.key.': '.attention.k_proj.',
+    '.attention.attention.value.': '.attention.v_proj.',
+    '.attention.output.dense.': '.attention.o_proj.',
+}
+
+
+def encoder_state(state: dict) -> dict:
+    """Encoder checkpoint with the layer names of Transformers 5; the deployed encoder was saved with 4.x."""
+    renamed = {}
+    for name, tensor in state.items():
+        for old, new in LAYER_NAMES.items():
+            name = name.replace(old, new)
+        renamed[name] = tensor
+    return renamed
+
+
 def load_dinov2(model_path: str | Path = PRETRAINED_DIR, weights_sha256: str | None = None):
     """Load only the official built-in Transformers class and local pinned files."""
     from transformers import Dinov2Model

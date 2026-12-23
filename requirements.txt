@@ -1,17 +1,17 @@
 # Python 3.12: detector/retrieval training, export, data tooling and catalog sync.
 -r training/detection/requirements.txt
 # DINOv2 backbone for the retrieval encoder (pinned Transformers stack).
-transformers==4.46.3
-huggingface-hub==0.26.2
-tokenizers==0.20.3
-safetensors==0.4.5
-regex==2024.11.6
-onnx==1.16.2
-onnxruntime==1.19.0
-scipy==1.14.0
-tqdm==4.70.1
+transformers==5.27.1
+huggingface-hub==2.8.0
+tokenizers==0.23.3
+safetensors==0.8.0
+regex==2026.12.19
+onnx==1.24.0
+onnxruntime==1.32.0
+scipy==1.18.1
+tqdm==4.70.2
 requests==2.34.2
 beautifulsoup4==4.15.0
 # Video acquisition (docs/VIDEO_MINING.md); upgrade when YouTube extraction breaks.
-yt-dlp==2026.10.26
+yt-dlp==2026.12.12
 dvc[ssh]==3.67.1

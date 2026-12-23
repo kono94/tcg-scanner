@@ -23,7 +23,7 @@ from torch.nn import functional as F
 import yaml
 
 from training.recognition.canonical import prepare_encoder_input, preprocessing_contract, preprocessing_contract_hash
-from training.recognition.backbone import MODEL_ID, MODEL_REVISION, load_dinov2, sha256_file
+from training.recognition.backbone import MODEL_ID, MODEL_REVISION, encoder_state, load_dinov2, sha256_file
 from training.recognition.retrieval_training import (
     ArcFace, CardEmbedding, TrainingImages, build_training_plan, identity_key, load_card_rgb,
     prepare_fixed_position_embeddings,
@@ -150,7 +150,7 @@ def train(config: dict, output: Path, resume: bool = False):
         checkpoint = torch.load(output / 'last.pt', map_location='cpu', weights_only=True)
         if checkpoint['contract']['training_plan_sha256'] != plan_hash or checkpoint['config'] != config:
             raise ValueError('Resume data/config changed')
-        encoder.load_state_dict(checkpoint['encoder']); arcface.load_state_dict(checkpoint['arcface'])
+        encoder.load_state_dict(encoder_state(checkpoint['encoder'])); arcface.load_state_dict(checkpoint['arcface'])
         optimizer.load_state_dict(checkpoint['optimizer']); scheduler.load_state_dict(checkpoint['scheduler'])
         start_epoch, global_step, best_score = checkpoint['epoch'], checkpoint['global_step'], tuple(checkpoint['best_score'])
         torch.set_rng_state(checkpoint['torch_rng_state'])

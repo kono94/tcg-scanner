@@ -1,8 +1,10 @@
 # Detector training (YOLOv8-pose) and shared imaging; Python 3.12.
-numpy==1.26.4
-Pillow==10.4.0
+numpy==2.5.5
+Pillow==13.0.0
+# Newer OpenCV resizes differently: preprocessing would no longer be bit-exact with the browser
+# (4.11+ changes the encoder input, 5.x also the card warp). Check the golden fixtures before raising it.
 opencv-python==4.10.0.84
-PyYAML==6.0.3
-torch==2.4.0
-torchvision==0.19.0
-ultralytics==8.2.82
+PyYAML==6.0.5
+torch==2.16.0
+torchvision==0.29.2
+ultralytics==8.4.254

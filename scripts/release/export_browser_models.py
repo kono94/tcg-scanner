@@ -21,7 +21,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from training.recognition.canonical import canonicalize_card, prepare_encoder_input, preprocessing_contract_hash
-from training.recognition.backbone import PRETRAINED_DIR, load_dinov2, sha256_file
+from training.recognition.backbone import PRETRAINED_DIR, encoder_state, load_dinov2, sha256_file
 from training.recognition.retrieval_training import CardEmbedding, identity_key, prepare_fixed_position_embeddings
 
 OPSET = 17
@@ -38,7 +38,7 @@ def load_encoder(run: Path, config: dict) -> CardEmbedding:
     prepare_fixed_position_embeddings(backbone)
     encoder = CardEmbedding(backbone, config['embedding_dimension'])
     checkpoint = torch.load(run / 'best.pt', map_location='cpu', weights_only=True)
-    encoder.load_state_dict(checkpoint['encoder'])
+    encoder.load_state_dict(encoder_state(checkpoint['encoder']))
     return encoder.eval()
 
 
@@ -51,7 +51,7 @@ def export_encoder(encoder, path: Path):
     dummy = torch.zeros(1, 3, 224, 224)
     torch.onnx.export(encoder, dummy, str(path), opset_version=OPSET, input_names=['pixels'],
                       output_names=['embedding'], dynamic_axes={'pixels': {0: 'batch'}, 'embedding': {0: 'batch'}},
-                      do_constant_folding=True)
+                      do_constant_folding=True, dynamo=False)
 
 
 def letterbox(rgb: np.ndarray, size: int) -> tuple[np.ndarray, dict]:
@@ -229,8 +229,8 @@ def main():
         output = detector.run(None, {detector.get_inputs()[0].name: tensor})[0]
         det_diff = max(det_diff, float(np.abs(reference - output).max()))
         # Decode this exact square-letterbox output with the matching Ultralytics decoder.
-        from ultralytics.utils import ops
-        pred = ops.non_max_suppression(torch.from_numpy(output.copy()), 0.25, 0.7, nc=1)[0]
+        from ultralytics.utils import nms, ops
+        pred = nms.non_max_suppression(torch.from_numpy(output.copy()), 0.25, 0.7, nc=1)[0]
         corners = ops.scale_coords((DETECTOR_SIZE, DETECTOR_SIZE), pred[:, 6:].view(len(pred), 4, 3).clone(), rgb.shape)
         name = f'scene-{n:02d}'
         Image.fromarray(rgb).save(out / 'fixtures' / f'{name}.png')

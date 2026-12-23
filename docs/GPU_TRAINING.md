@@ -10,8 +10,11 @@ hosts the DVC remote (`gpu-pc` in `.dvc/config`).
 - Windows PC, WSL2 Ubuntu 24.04 with mirrored networking, `kono@192.168.178.38`
   (SSH key from the Mac; WSL OpenSSH on port 22). DVC store: `/mnt/d/tcg-scanner-dvc`.
 - NVIDIA RTX 4070 Super (12 GB), 16 cores, 30 GB RAM.
-- `~/tcg-train/.venv`: Python 3.12 with `requirements.txt` (torch 2.4.0+cu124 instead of
-  the CPU wheel).
+- `~/tcg-train/.venv`: Python 3.12 with `requirements.txt`, torch and torchvision as CUDA wheels.
+  Run `pip install -U -r requirements.txt` after syncing the code: the trainers need the pinned
+  Transformers 5 layer names (`encoder_state` in `training/recognition/backbone.py`) and Ultralytics.
+  These versions are checked on the Mac only (exact preprocessing, export parity with the deployed
+  models, a one-epoch detector run); do a short run on the PC before a real one.
 - `~/tcg-train/repo`: a partial mirror of this repository: code plus the inputs below.
 
 ## Inputs on the PC
