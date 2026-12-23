@@ -1,6 +1,6 @@
 # Dataset cleanup snapshot — 2026-10-16
 
-The accepted snapshot is materialized at `datasets/curated/`. Root SOL has now
+The accepted snapshot is materialized at `datasets/curated/`. The main agent has now
 visually reviewed **all 519 candidates left after the first pass**, compared
 usable faces with actual catalog scans, and reviewed the final source-frame
 rectifications. No candidate in this review pool remains unreviewed.
