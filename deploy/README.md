@@ -194,7 +194,7 @@ step 5).
 
 ## Security checks
 
-`.github/workflows/security.yml` runs on every push and once a week, with standard scanners:
+`.github/workflows/security.yml` runs on every push, with standard scanners:
 
 - **Grype** looks for known CVEs in the container images and the web packages. It fails on a critical
   one that has a fix. Findings that do not apply are listed with their reason in `security/grype.yaml`.
