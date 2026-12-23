@@ -54,7 +54,7 @@ function referenceImages(): Plugin {
  * Local-only: /prices/ from a local run of the price job (`card_prices.py once --data runs/prices/data
  * --bundle web/public/bundle`). Without one it answers 404 and the app uses the bundled prices.
  */
-function dailyPrices(): Plugin {
+function servedPrices(): Plugin {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../runs/prices/data/public');
   const handler: Connect.NextHandleFunction = (req, res, next) => {
     if (!req.url?.startsWith('/prices/')) return next();
@@ -68,7 +68,7 @@ function dailyPrices(): Plugin {
     createReadStream(file).pipe(res);
   };
   return {
-    name: 'daily-prices',
+    name: 'served-prices',
     configureServer: (server) => { server.middlewares.use(handler); },
     configurePreviewServer: (server) => { server.middlewares.use(handler); },
   };
@@ -169,7 +169,7 @@ function captures(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [referenceImages(), dailyPrices(), clientLog(), feedback(), captures()],
+  plugins: [referenceImages(), servedPrices(), clientLog(), feedback(), captures()],
   define: { __APP_VERSION__: JSON.stringify(appVersion()) },
   server: { headers: isolation, host: '0.0.0.0', https },
   preview: { headers: isolation, host: '0.0.0.0', https },

@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Daily card prices and price history for the scanner (Python standard library only).
+"""Weekly card prices and price history for the scanner (Python standard library only).
 
 Runs as the `prices` service of the scanner stack. The bundle builder and
 scripts/release/update_prices.py import it, so bundled and served prices are composed alike.
 
-Sources, one download run per day:
+Sources, one download run every seven days:
   * Cardmarket's public price guide files (EUR, one price per product for all languages)
-  * TCGCSV's daily TCGplayer prices (USD), one file per set
+  * TCGCSV's TCGplayer prices (USD), one file per set
   * YGOPRODeck set prices (USD) for Yu-Gi-Oh! printings
   * the ECB USD/EUR reference rate via frankfurter.dev
-A source that fails keeps its last good values and date, and is retried hourly.
+A source that fails keeps its last good values and date until the next run.
 
 `price-map.json` in the model bundle maps catalog identities to each source's product ids.
 
-    card_prices.py serve                               # container loop (DATA_DIR, BUNDLE_DIR, RUN_AT)
-    card_prices.py once --data DIR --bundle DIR        # one run, for local checks
+    card_prices.py serve                               # container loop (DATA_DIR, BUNDLE_DIR)
+    card_prices.py once --data DIR --bundle DIR        # one run now
     card_prices.py health                              # container health check
 
 DATA_DIR layout:
@@ -22,13 +22,13 @@ DATA_DIR layout:
   public/status.json          source dates, coverage and errors
   public/history/<n>.json     price series, sharded by identity
   sources/<source>.json       last good values per source
-  archive/<source>/<date>.json.gz   one file per source and day; history is rebuilt from these
+  archive/<source>/<date>.json.gz   one file per source and run; history is rebuilt from these
 """
 from __future__ import annotations
 
 import argparse
 from array import array
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import gzip
 import json
 import os
@@ -53,9 +53,8 @@ MARKETS = {
     'EUR': 'Cardmarket (30-day average, one price for all languages)',
 }
 HISTORY_SHARDS = 512
-DAILY_HISTORY_DAYS = 90   # older history keeps one point per week
 MIN_COVERAGE = 0.7        # a source that suddenly lists far fewer prices is treated as broken
-RETRY_SECONDS = 3600
+INTERVAL = timedelta(days=7)
 POLL_SECONDS = 300
 
 
@@ -268,22 +267,13 @@ def shard_of(identity: str, shards: int = HISTORY_SHARDS) -> int:
     return h % shards
 
 
-def thin(days: list[str]) -> list[str]:
-    """Every day of the recent window, before that the last day of each week."""
-    if not days:
-        return []
-    recent = (date.fromisoformat(days[-1]) - timedelta(days=DAILY_HISTORY_DAYS)).isoformat()
-    weekly = {date.fromisoformat(day).isocalendar()[:2]: day for day in days if day < recent}
-    return sorted(weekly.values()) + [day for day in days if day >= recent]
-
-
 def write_history(archive_dir: Path, price_map: dict, out: Path) -> dict | None:
-    """Rebuild every shard from the daily archive. Returns what latest.json says about it."""
+    """Rebuild every shard from the archive. Returns what latest.json says about it."""
     shards: list[dict] = [{'dates': {}, 'cards': {}} for _ in range(HISTORY_SHARDS)]
     first = None
     for name in SOURCES:
         products = price_map['products'].get(name, {})
-        days = thin(sorted(p.name.removesuffix('.json.gz') for p in (archive_dir / name).glob('*.json.gz')))
+        days = sorted(p.name.removesuffix('.json.gz') for p in (archive_dir / name).glob('*.json.gz'))
         if not products or not days:
             continue
         series = {str(product): array('i', [0]) * len(days) for product in products.values()}
@@ -326,31 +316,36 @@ def publish(data: Path, bundle: Path) -> dict:
     }
 
 
-def step(data: Path, bundle: Path, slot: datetime, now: datetime) -> dict:
-    """Fetch the sources that are due, then publish when prices or the live bundle changed."""
+def last_run(data: Path, status: dict) -> datetime | None:
+    """When the sources were last tried; without a status file, when one last succeeded."""
+    ran = status.get('ran_at') or max((s['fetched_at'] for s in load_sources(data / 'sources').values()), default=None)
+    return datetime.fromisoformat(ran) if ran else None
+
+
+def step(data: Path, bundle: Path, now: datetime, force: bool = False) -> dict:
+    """Fetch all sources once a week; publish after that or when the live bundle changed."""
     status = read_json(data / 'public/status.json') or {}
-    errors, tried = dict(status.get('errors', {})), dict(status.get('tried_at', {}))
-    changed = False
-    for name in FETCHERS:
-        source = read_json(data / 'sources' / f'{name}.json')
-        if source and datetime.fromisoformat(source['fetched_at']) >= slot:
-            continue
-        if name in errors and (now - datetime.fromisoformat(tried[name])).total_seconds() < RETRY_SECONDS:
-            continue
-        tried[name] = now.isoformat(timespec='seconds')
-        try:
-            fresh = fetch_source(name, data / 'sources', data / 'archive')
-            errors.pop(name, None)
-            changed = True
-            print(f"{name}: {len(fresh['values'])} values, {fresh['date']}", flush=True)
-        except Exception as exc:  # any source problem keeps the last good values
-            errors[name] = f'{type(exc).__name__}: {exc}'[:300]
-            print(f'{name}: failed, keeping the last values ({errors[name]})', flush=True)
+    result = {**status, 'errors': dict(status.get('errors', {}))}
+    errors = result['errors']
+    last = last_run(data, status)
+    due = force or last is None or now - last >= INTERVAL
+    if due:
+        errors.clear()
+        for name in FETCHERS:
+            try:
+                fresh = fetch_source(name, data / 'sources', data / 'archive')
+                print(f"{name}: {len(fresh['values'])} values, {fresh['date']}", flush=True)
+            except Exception as exc:  # any source problem keeps the last good values
+                errors[name] = f'{type(exc).__name__}: {exc}'[:300]
+                print(f'{name}: failed, keeping the last values ({errors[name]})', flush=True)
+        result['ran_at'] = now.isoformat(timespec='seconds')
+        result['dates'] = {name: s['date'] for name, s in load_sources(data / 'sources').items()}
+    else:
+        result['ran_at'] = last.isoformat(timespec='seconds')
     version = bundle_version(bundle)
-    result = {**status, 'errors': errors, 'tried_at': tried}
     if version is None:
-        result['errors']['publish'] = 'the live bundle has no price-map.json'
-    elif changed or version != status.get('bundle') or 'publish' in errors:
+        errors['publish'] = 'the live bundle has no price-map.json'
+    elif due or version != status.get('bundle') or 'publish' in errors:
         try:
             result.update(publish(data, bundle), bundle=version, published_at=now.isoformat(timespec='seconds'))
             errors.pop('publish', None)
@@ -358,30 +353,23 @@ def step(data: Path, bundle: Path, slot: datetime, now: datetime) -> dict:
         except Exception as exc:
             errors['publish'] = f'{type(exc).__name__}: {exc}'[:300]
             print(f"publish failed ({errors['publish']})", flush=True)
-    result['dates'] = {name: s['date'] for name, s in load_sources(data / 'sources').items()} if changed else status.get('dates', {})
     if result != status:
         write_json(data / 'public/status.json', result)
     return result
 
 
-def last_slot(now: datetime, run_at: str) -> datetime:
-    hour, minute = map(int, run_at.split(':'))
-    slot = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    return slot if slot <= now else slot - timedelta(days=1)
-
-
-def serve(data: Path, bundle: Path, run_at: str) -> None:
-    print(f'price service: daily after {run_at} UTC, data in {data}', flush=True)
+def serve(data: Path, bundle: Path) -> None:
+    print(f'price service: every {INTERVAL.days} days, data in {data}', flush=True)
     while True:
-        now = utcnow()
-        step(data, bundle, last_slot(now, run_at), now)
+        step(data, bundle, utcnow())
         time.sleep(POLL_SECONDS)
 
 
-def healthy(data: Path, hours: int = 50) -> bool:
+def healthy(data: Path) -> bool:
+    """False once a weekly run is overdue or left nothing to publish."""
     status = read_json(data / 'public/status.json') or {}
     published = status.get('published_at')
-    return bool(published) and utcnow() - datetime.fromisoformat(published) < timedelta(hours=hours)
+    return bool(published) and utcnow() - datetime.fromisoformat(published) < INTERVAL + timedelta(days=1)
 
 
 def main() -> int:
@@ -389,16 +377,14 @@ def main() -> int:
     parser.add_argument('command', choices=('serve', 'once', 'health'))
     parser.add_argument('--data', type=Path, default=Path(os.environ.get('DATA_DIR', '/data')))
     parser.add_argument('--bundle', type=Path, default=Path(os.environ.get('BUNDLE_DIR', '/srv/current/bundle')))
-    parser.add_argument('--run-at', default=os.environ.get('RUN_AT', '05:00'), help='daily run, UTC HH:MM')
     args = parser.parse_args()
     if args.command == 'health':
         return 0 if healthy(args.data) else 1
     if args.command == 'once':
-        now = utcnow()
-        status = step(args.data, args.bundle, last_slot(now, args.run_at), now)
+        status = step(args.data, args.bundle, utcnow(), force=True)
         print(json.dumps(status, indent=1))
         return 1 if status['errors'] else 0
-    serve(args.data, args.bundle, args.run_at)
+    serve(args.data, args.bundle)
     return 0
 
 

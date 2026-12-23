@@ -25,7 +25,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-describe('daily prices', () => {
+describe('served prices', () => {
   const service = (now = () => 0, market = 'EUR') => new SnapshotPriceService({ url: 'bundled.json', date: '2026-12-20' }, () => market, LIVE_PRICES, now);
   const amount = async (s: SnapshotPriceService) => (await s.quotes(['a'])).get('a')?.amount;
 
@@ -110,7 +110,7 @@ describe('price history', () => {
     const usd = series('USD', ...days(150));
     // Two prices far apart are not a history yet.
     expect(pickSeries([series('EUR', '2025-01-01', '2026-01-01'), usd], 'EUR')).toBe(usd);
-    const eur = series('EUR', ...days(14));
+    const eur = series('EUR', ...days(8));
     expect(pickSeries([eur, usd], 'EUR')).toBe(eur);
     const few = series('EUR', ...days(3));
     expect(pickSeries([few, series('USD', ...days(4))], 'EUR')).toBe(few);
@@ -127,9 +127,9 @@ describe('price history', () => {
   });
 
   it('words the 7-day trend', () => {
-    expect(trendText(2, 2.5, 'EUR')).toBe('Last 7 days €2.50 · ▲ 25%');
-    expect(trendText(2, 1.5, 'EUR')).toBe('Last 7 days €1.50 · ▼ 25%');
-    expect(trendText(2, 2.02, 'EUR')).toBe('Last 7 days €2.02 · steady');
+    expect(trendText(2, 2.5, 'EUR')).toBe('7-day average €2.50 · ▲ 25%');
+    expect(trendText(2, 1.5, 'EUR')).toBe('7-day average €1.50 · ▼ 25%');
+    expect(trendText(2, 2.02, 'EUR')).toBe('7-day average €2.02 · steady');
     expect(trendText(2, undefined, 'EUR')).toBeNull();
   });
 });

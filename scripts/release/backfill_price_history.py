@@ -3,7 +3,7 @@
 
 TCGCSV keeps daily archives of all TCGplayer prices since 2024-02-08; Cardmarket publishes only
 current values. Each archive (2-4 MB) is downloaded once and reduced to the products of one price
-per card, in the format the daily job writes (deploy/scanner/price-service/card_prices.py). Existing
+per card, in the format the weekly job writes (deploy/scanner/price-service/card_prices.py). Existing
 days are skipped, so an interrupted run resumes. Extraction needs a `tar` with 7z/PPMd support
 (bsdtar, the macOS default).
 

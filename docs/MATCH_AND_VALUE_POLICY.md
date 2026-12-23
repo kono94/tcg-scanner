@@ -52,7 +52,7 @@ Quote basis per market:
 - A market without its own price shows the other one converted at the day's ECB rate, marked ≈.
 - Details show the 7-day average against the 30-day price and the price history. A history
   line never mixes markets, sources or converted prices. It uses the selected market once that
-  has 14 prices, otherwise the fuller one, and names the market it shows.
+  has 8 prices, otherwise the fuller one, and names the market it shows.
 
 ## Value presentation
 

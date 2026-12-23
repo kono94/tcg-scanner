@@ -75,15 +75,6 @@ class HistoryTest(unittest.TestCase):
         # web/tests/prices.test.ts pins the same values.
         self.assertEqual([cp.shard_of(i, 512) for i in ('pokemon:en:swsh3-136', 'onepiece:en:OP01-120_p1')], SHARDS)
 
-    def test_thinning_keeps_recent_days_and_one_older_point_per_week(self):
-        first = datetime(2026, 1, 1).date()
-        days = [(first + timedelta(days=i)).isoformat() for i in range(200)]
-        kept = cp.thin(days)
-        self.assertEqual(kept[-91:], days[-91:])
-        self.assertLessEqual(len(kept), 91 + 17)
-        self.assertEqual(kept, sorted(set(kept)))
-        self.assertEqual(cp.thin([]), [])
-
     def test_history_is_rebuilt_from_the_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             archive, out = Path(tmp) / 'archive', Path(tmp) / 'history'
@@ -112,53 +103,70 @@ class ServiceTest(unittest.TestCase):
         cp.write_json(self.bundle / 'manifest.json', {'version': version})
         cp.write_json(self.bundle / 'price-map.json', price_map)
 
-    def step(self):
+    def step(self, **kwargs):
         with mock.patch('builtins.print'):
-            return cp.step(self.data, self.bundle, cp.last_slot(self.now, '05:00'), self.now)
+            return cp.step(self.data, self.bundle, self.now, **kwargs)
 
     def latest(self):
         return cp.read_json(self.data / 'public/latest.json')
 
-    def test_fetches_once_per_day_and_archives(self):
+    def test_fetches_once_per_week_and_archives(self):
         calls = []
         with fetchers(fx=lambda: calls.append(1) or source({'USD_EUR': 0.5})):
             status = self.step()
-            self.now += timedelta(hours=5)
-            self.step()
+            self.now += timedelta(days=6, hours=23)
+            self.assertEqual(self.step(), status)
             self.assertEqual(len(calls), 1)
-            self.now += timedelta(hours=19)
+            self.now += timedelta(hours=1)
             self.step()
-        self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 2)
+            self.step(force=True)
+        self.assertEqual(len(calls), 3)
         self.assertEqual(status['errors'], {})
         self.assertEqual(status['priced'], {'USD': 3, 'EUR': 2})
         self.assertEqual(self.latest()['history'], {'shards': 512, 'since': '2026-12-22'})
         self.assertTrue((self.data / 'archive/cardmarket-pokemon/2026-12-23.json.gz').exists())
-        self.assertTrue(cp.healthy(self.data))
 
-    def test_a_failed_source_keeps_its_last_values_and_retries_hourly(self):
+    def test_a_failed_source_keeps_its_last_values_until_the_next_run(self):
         with fetchers():
             self.step()
-        self.now += timedelta(days=1)
+        self.now += timedelta(days=7)
         broken = mock.Mock(side_effect=OSError('down'))
         with fetchers(**{'cardmarket-pokemon': broken}):
             status = self.step()
-            self.now += timedelta(minutes=30)
+            self.now += timedelta(days=1)
             self.step()
-            self.assertEqual(broken.call_count, 1)
-            self.now += timedelta(minutes=31)
-            self.step()
-            self.assertEqual(broken.call_count, 2)
+        self.assertEqual(broken.call_count, 1)
         self.assertIn('OSError', status['errors']['cardmarket-pokemon'])
         self.assertEqual(self.latest()['markets']['EUR']['quotes']['pokemon:en:a-1']['amount'], 1.5)
+        self.now += timedelta(days=6)
         with fetchers():
-            self.now += timedelta(hours=2)
             self.assertEqual(self.step()['errors'], {})
+
+    def test_a_deleted_status_file_republishes_without_downloading(self):
+        with fetchers():
+            self.step()
+        (self.data / 'public/status.json').unlink()
+        (self.data / 'public/latest.json').unlink()
+        self.now += timedelta(days=1)
+        with mock.patch.dict(cp.FETCHERS, {name: mock.Mock(side_effect=AssertionError) for name in cp.FETCHERS}):
+            self.assertEqual(self.step()['errors'], {})
+        self.assertIsNotNone(self.latest())
+
+    def test_health_fails_when_a_run_is_overdue(self):
+        self.assertFalse(cp.healthy(self.data))
+        with fetchers():
+            self.step()
+        self.now += timedelta(days=7)
+        self.assertTrue(cp.healthy(self.data))
+        self.now += timedelta(days=2)
+        self.assertFalse(cp.healthy(self.data))
 
     def test_a_shrunken_download_is_rejected(self):
         many = {str(i): [100, 'avg30'] for i in range(10)}
         with fetchers(**{'cardmarket-pokemon': lambda: source(many)}):
             self.step()
-        self.now += timedelta(days=1)
+        self.now += timedelta(days=7)
         with fetchers():
             self.assertIn('only 1 prices', self.step()['errors']['cardmarket-pokemon'])
         self.assertEqual(len(cp.read_json(self.data / 'sources/cardmarket-pokemon.json')['values']), 10)
@@ -184,10 +192,6 @@ class ServiceTest(unittest.TestCase):
         with fetchers():
             self.assertEqual(self.step()['errors'], {})
         self.assertIsNotNone(self.latest())
-
-    def test_schedule(self):
-        self.assertEqual(cp.last_slot(NOW, '05:00'), NOW.replace(hour=5))
-        self.assertEqual(cp.last_slot(NOW, '07:30'), NOW.replace(day=22, hour=7, minute=30))
 
 
 if __name__ == '__main__':

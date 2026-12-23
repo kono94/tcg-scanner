@@ -45,7 +45,7 @@ Card backs are enrolled as gallery rows (`back:pokemon`, `back:onepiece`, `back:
 ## Repo Map
 
 - `web/`: the browser scanner (Vite + TypeScript, onnxruntime-web worker); rules in `web/AGENTS.md`, usage in `web/README.md`.
-- `deploy/`: VPS hosting (shared Caddy HTTPS proxy, scanner stack with the upload and daily price services, tag deploys); see `deploy/README.md`.
+- `deploy/`: VPS hosting (shared Caddy HTTPS proxy, scanner stack with the upload and weekly price services, tag deploys); see `deploy/README.md`.
 - `training/`: rules for training, data and labels in `training/AGENTS.md`.
 - `training/recognition/`: card encoder trainer (`train_retrieval.py`), pinned backbone loader (`backbone.py`), shared canonical preprocessing (`canonical.py`), OCR/identity-evidence helpers.
 - `training/detection/`: synthetic scene renderer (`scene_renderer.py`) and the YOLO-pose corner trainer (`train_detector.py`); see its README.

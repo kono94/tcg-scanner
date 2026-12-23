@@ -1,4 +1,4 @@
-// Price history written by the daily price job (deploy/scanner/price-service/card_prices.py):
+// Price history written by the weekly price job (deploy/scanner/price-service/card_prices.py):
 // static JSON shards, loaded only when a card's details are open.
 
 export interface HistoryInfo {
@@ -25,8 +25,8 @@ interface Shard {
 }
 
 const HISTORY_URL = '/prices/history/';
-/** Prices are daily, so this is two weeks of a new series. */
-const MIN_POINTS = 14;
+/** Prices are weekly, so this is about two months of a new series. */
+const MIN_POINTS = 8;
 
 const MARKETS: Record<string, { currency: string; market: string }> = {
   cardmarket: { currency: 'EUR', market: 'Cardmarket' },

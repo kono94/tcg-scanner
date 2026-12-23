@@ -142,7 +142,7 @@ def load_enrolled(path: Path, encoder_sha256: str, dimension: int):
 
 
 def build_price_map(cards: list[dict], products: dict[str, dict[str, int]]) -> dict:
-    """Catalog identity -> product id per price source, read by the daily price service."""
+    """Catalog identity -> product id per price source, read by the weekly price service."""
     result = {source: {} for source in card_prices.SOURCES}
     for card in cards:
         identity, game = card['id'], card['game']
@@ -337,7 +337,7 @@ def main():
                                    **({'monochromeDark': True} if logo.get('monochrome_dark') else {})}
     (staging / 'catalog.json').write_text(json.dumps({'schema_version': 2, 'languages': sorted(languages),
                                                       'gallery_identities': gallery_ids, 'cards': cards}, separators=(',', ':')))
-    # Fallback prices for a server without the daily price service, and the map that service reads.
+    # Fallback prices for a server without the price service, and the map that service reads.
     price_map = build_price_map(cards, json.loads((prices_path / 'product-ids.json').read_text())['products'])
     (staging / 'price-map.json').write_text(json.dumps(price_map, separators=(',', ':')))
     prices = card_prices.compose(price_map, card_prices.load_sources(prices_path / 'sources'))

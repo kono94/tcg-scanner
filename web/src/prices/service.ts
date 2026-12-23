@@ -31,7 +31,7 @@ interface SnapshotFile {
   history?: HistoryInfo;
 }
 
-/** Served by the daily price job next to the app. */
+/** Served by the weekly price job next to the app. */
 export const LIVE_PRICES = '/prices/latest.json';
 const LIVE_TIMEOUT_MS = 20_000;
 const REFRESH_AFTER_MS = 6 * 3600_000;

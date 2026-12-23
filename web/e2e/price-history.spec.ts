@@ -1,4 +1,4 @@
-// Prices from the daily price job: current value, 7-day trend and the price chart of a saved card.
+// Prices from the weekly price job: current value, 7-day trend and the price chart of a saved card.
 import { expect, test } from '@playwright/test';
 
 const ID = 'pokemon:en:swsh3-136';
@@ -35,7 +35,7 @@ for (const colorScheme of ['dark', 'light'] as const) {
     await page.locator('.crow2').click();
 
     await expect(page.locator('.savedcard .big')).toHaveText(`€${last.toFixed(2)}`);
-    await expect(page.getByText(`Last 7 days €${(last * 1.1).toFixed(2)} · ▲ 10%`)).toBeVisible();
+    await expect(page.getByText(`7-day average €${(last * 1.1).toFixed(2)} · ▲ 10%`)).toBeVisible();
     const plot = page.getByRole('slider', { name: /Cardmarket price since 1 Jan 2099/ });
     await expect(plot).toBeVisible();
     await plot.scrollIntoViewIfNeeded();

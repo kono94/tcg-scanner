@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Refresh the price inputs of the model bundle under datasets/prices/.
 
-The deployed scanner gets its prices from the daily `prices` service (deploy/scanner/price-service);
+The deployed scanner gets its prices from the weekly `prices` service (deploy/scanner/price-service);
 this script feeds the bundle with the same sources through the same module:
 
   product-ids.json   which Cardmarket / TCGplayer product each gallery identity is

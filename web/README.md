@@ -282,7 +282,7 @@ Unit tests read fixtures from `models/browser-export/gpu-20261017` and the sibli
 - `src/batch/`: batch workflow (capture → stored crops → background recognition queue persisted in the Collection).
 - `src/inference/`: worker protocol, worker, client.
 - `src/ui/`: Darkroom view, crop-flight presenter, settings, screen history, install/standalone support.
-- `src/prices/`: replaceable price service. It reads the server's daily prices (`/prices/latest.json`), falls
+- `src/prices/`: replaceable price service. It reads the server's weekly prices (`/prices/latest.json`), falls
   back to the bundle's `prices.json` when they are missing or older, looks for newer ones when the app
   returns to the foreground after six hours, and loads a card's history shard when its details open.
   Locally `/prices/` serves `runs/prices/data/public`, filled by

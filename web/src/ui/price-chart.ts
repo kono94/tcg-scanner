@@ -121,5 +121,5 @@ export function trendText(amount: number, avg7: number | undefined, currency: st
   if (avg7 === undefined || amount <= 0) return null;
   const change = Math.round((avg7 / amount - 1) * 100);
   const direction = Math.abs(change) < 3 ? 'steady' : change > 0 ? `▲ ${change}%` : `▼ ${-change}%`;
-  return `Last 7 days ${formatMoney(avg7, currency)} · ${direction}`;
+  return `7-day average ${formatMoney(avg7, currency)} · ${direction}`;
 }

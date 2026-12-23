@@ -30,7 +30,7 @@
 		file_server
 	}
 
-	# Daily prices and their history, written by the `prices` service (deploy/scanner/price-service).
+	# Weekly prices and their history, written by the `prices` service (deploy/scanner/price-service).
 	handle_path /prices/* {
 		root * /prices
 		file_server

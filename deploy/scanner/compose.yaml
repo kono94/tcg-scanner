@@ -1,6 +1,6 @@
 # The scanner is a static site (app, ONNX runtime, model bundle, reference thumbnails) plus two small
 # services: `uploads` for "Share scans to improve recognition" (captures and corrections for training)
-# and `prices`, which fetches card prices once a day and keeps their history.
+# and `prices`, which fetches card prices once a week and keeps their history.
 # deploy.sh uploads releases to ./www; `current` points at the live one (switched atomically).
 services:
   scanner:
@@ -40,7 +40,6 @@ services:
     security_opt: ["no-new-privileges:true"]
     mem_limit: 768m
     environment:
-      RUN_AT: "05:00"            # UTC; Cardmarket publishes its daily files at about 01:45
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - ./price-service:/app:ro,z

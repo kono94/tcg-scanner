@@ -27,7 +27,7 @@ export interface BundleManifest {
   logos?: Record<string, { path: string; sha256: string; monochromeDark?: boolean }>;
   catalog: string;
   prices: string;
-  /** Date of the bundled prices; the server's daily prices replace them unless older. */
+  /** Date of the bundled prices; the server's weekly prices replace them unless older. */
   prices_date?: string;
   thresholds_calibrated: boolean;
 }

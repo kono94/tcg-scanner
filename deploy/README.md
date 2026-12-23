@@ -4,7 +4,7 @@ The scanner is a static site. Recognition runs in the visitor's browser; the ser
 delivers the app, ONNX runtime, versioned model bundle and catalog thumbnails (loaded
 as needed), a small upload service stores training uploads (captures and corrections)
 when visitors leave "Share scans to improve recognition" on, and a price service refreshes card
-prices once a day. Bundle `c73c459e` models download as
+prices once a week. Bundle `c73c459e` models download as
 67 MB raw on WebGPU (fp16 encoder + fp16 detector) or 47 MB on WASM (int8 encoder + fp16
 detector); gallery, catalog, prices and runtime add to that. Actual
 transfer size depends on compression, execution provider and browser cache.
@@ -26,7 +26,7 @@ internet ──443──> proxy (Caddy, certificates)
 | `/opt/stacks/proxy/` | `deploy/proxy/` | shared HTTPS proxy, one Caddyfile entry per domain |
 | `/opt/stacks/scanner/` | `deploy/scanner/` | static file server, upload service and price service for the scanner |
 | `/opt/stacks/scanner/uploads/` | upload service | training uploads: `captures/`, `feedback/` by UTC date |
-| `/opt/stacks/scanner/prices/` | price service | `public/` (served), `sources/` (last values), `archive/` (daily history) |
+| `/opt/stacks/scanner/prices/` | price service | `public/` (served), `sources/` (last values), `archive/` (history) |
 | `/opt/stacks/scanner/www/releases/<release>/` | `deploy/deploy.sh` | built app + bundle, one folder per deploy |
 | `/opt/stacks/scanner/www/current` | `deploy/deploy.sh` | symlink to the live release |
 | `/opt/stacks/scanner/www/refs/` | `deploy/deploy.sh` | catalog thumbnails, shared by releases |
@@ -120,10 +120,10 @@ fallback prices, then `scripts/release/build_browser_bundle.py`), check it local
 commit the `.dvc` file, deploy. Visitors get the new bundle on their next visit; the app
 checks `bundle/manifest.json` on every start.
 
-## Daily prices
+## Prices
 
 The `prices` service (`scanner/price-service/card_prices.py`, stock `python:3.15-alpine`, no build)
-fetches every source once a day after 05:00 UTC (`RUN_AT`), writes static files to `prices/public/`
+fetches every source once every seven days, writes static files to `prices/public/`
 and takes no requests. Visitors only read those files; they never contact the sources.
 
 | Source | Provides |
@@ -133,14 +133,15 @@ and takes no requests. Visitors only read those files; they never contact the so
 | YGOPRODeck | USD per Yu-Gi-Oh! printing |
 | frankfurter.dev (ECB rate) | EUR/USD conversion |
 
-- `/prices/latest.json` has the current prices, `/prices/history/<n>.json` the history (daily for 90 days,
-  one point per week before that) and `/prices/status.json` the last run with any errors.
+- `/prices/latest.json` has the current prices, `/prices/history/<n>.json` the history (one
+  point per run) and `/prices/status.json` the last run with any errors.
 - The bundle's `price-map.json` says which product each card is. The service polls it, so a new release
   with new cards is priced within five minutes without another download.
-- A source that fails, or returns less than 70 % of its previous prices, keeps its last values and is
-  tried again every hour. `docker compose ps` shows `prices` as unhealthy after 50 hours without an update.
-- `archive/` holds one compressed file per source and day for all single cards, also those not
-  enrolled yet: about 560 kB per day, 200 MB per year. It is the only copy of the euro history, because
+- A source that fails, or returns less than 70 % of its previous prices, keeps its last values until
+  the next run a week later. `docker compose ps` shows `prices` as unhealthy after eight days without an update.
+  To fetch at once: `docker compose exec prices python /app/card_prices.py once` (TCGCSV allows one sync per day).
+- `archive/` holds one compressed file per source and run for all single cards, also those not
+  enrolled yet: about 560 kB per run, 30 MB per year. It is the only copy of the euro history, because
   Cardmarket publishes current values only. Back it up:
   `rsync -a user@VPS:/opt/stacks/scanner/prices/archive/ datasets/prices/archive/`, then
   `dvc add datasets/prices && dvc push`.
