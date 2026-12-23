@@ -2,6 +2,7 @@
 {
 	auto_https off
 	admin off
+	persist_config off
 	servers {
 		# Keep the visitor address the shared proxy forwards (rate limiting in the upload service).
 		trusted_proxies static private_ranges
@@ -17,6 +18,10 @@
 		X-Content-Type-Options nosniff
 		Referrer-Policy no-referrer
 		Permissions-Policy "camera=(self), microphone=(), geolocation=()"
+		Strict-Transport-Security "max-age=31536000"
+		# Only our own code runs; an injected script or a foreign image address loads nothing.
+		# `wasm-unsafe-eval` is for the ONNX runtime, the Google hosts are for the font.
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 		# Default: revalidate (cheap 304s). `?` only sets it when nothing more specific did.
 		?Cache-Control no-cache
 	}
@@ -39,7 +44,7 @@
 	# Training uploads (deploy/scanner/upload-service): captures and corrections, when the visitor allows it.
 	handle /api/* {
 		request_body {
-			max_size 25MB
+			max_size 10MB
 		}
 		header Cache-Control no-store
 		reverse_proxy uploads:8080

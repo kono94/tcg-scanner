@@ -11,8 +11,9 @@ Automated test runs (test_run: true) go to captures-tests/ and feedback-tests/.
 deploy/pull-uploads.sh copies them into datasets/sources/phone/ for training.
 
 Public endpoint, so it is bounded: JPEG/JSON validation, size limits, a per-client hourly
-rate limit and a total disk quota. Client IPs are used for rate limiting only and are never
-stored. Python standard library only.
+rate limit, a total disk quota, and a few uploads at a time with a time limit each. Size, rate
+and quota are checked before a body is read. Client IPs are used for rate limiting only and are
+never stored. Python standard library only.
 """
 from __future__ import annotations
 
@@ -31,13 +32,17 @@ DATA_DIR = Path(os.environ.get('DATA_DIR', '/data'))
 PORT = int(os.environ.get('PORT', '8080'))
 QUOTA_BYTES = int(float(os.environ.get('QUOTA_GB', '20')) * 1024 ** 3)
 PER_CLIENT_PER_HOUR = int(os.environ.get('PER_CLIENT_PER_HOUR', '300'))
-MAX_CAPTURE_BYTES = 20_000_000
-MAX_FEEDBACK_BYTES = 8_000_000
+MAX_CAPTURE_BYTES = 8_000_000  # real captures stay below 1.5 MB, feedback below 0.3 MB
+MAX_FEEDBACK_BYTES = 2_000_000
 MAX_META_BYTES = 32_000
+MAX_ACTIVE = 8        # uploads handled at once; more get 503
+IDLE_SECONDS = 20     # without any data
+BODY_SECONDS = 120    # for a whole body
 CAPTURE_KINDS = {'scanner_capture'}
 FEEDBACK_KINDS = {'user_selected_identity', 'user_rejected_all_candidates'}
 
 _lock = threading.Lock()
+_active = threading.BoundedSemaphore(MAX_ACTIVE)
 _used = 0
 _requests: dict[str, list[float]] = {}
 
@@ -66,6 +71,13 @@ def admit(client: str, size: int) -> int | None:
     return None
 
 
+def refund(size: int) -> None:
+    """Give back reserved quota for an upload that was not stored (its rate-limit slot stays used)."""
+    global _used
+    with _lock:
+        _used -= size
+
+
 def is_jpeg(data: bytes) -> bool:
     return len(data) > 4 and data[:2] == b'\xff\xd8' and data[-2:] == b'\xff\xd9'
 
@@ -89,6 +101,7 @@ def small_int(value) -> int:
 class Handler(BaseHTTPRequestHandler):
     server_version = 'scanner-uploads'
     sys_version = ''
+    timeout = IDLE_SECONDS
 
     def log_message(self, fmt, *args):  # no client addresses in the logs
         print(f'{self.log_date_time_string()} {fmt % args}', flush=True)
@@ -110,19 +123,46 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
 
-    def body(self, limit: int) -> bytes | None:
+    def length(self, limit: int) -> int | None:
         try:
             length = int(self.headers.get('Content-Length', ''))
         except ValueError:
             return None
-        if length <= 0 or length > limit:
-            return None
-        return self.rfile.read(length)
+        return length if 0 < length <= limit else None
+
+    def body(self, length: int) -> bytes:
+        deadline = time.monotonic() + BODY_SECONDS
+        data = bytearray()
+        while len(data) < length:
+            chunk = self.rfile.read1(min(length - len(data), 65536))
+            if not chunk:
+                raise ValueError('incomplete body')
+            data += chunk
+            if time.monotonic() > deadline:
+                raise TimeoutError
+        return bytes(data)
+
+    def receive(self, limit: int, save) -> None:
+        """Admit the upload by its declared size, read it and pass it to save(), which returns False for invalid data."""
+        size = self.length(limit)
+        if size is None:
+            return self.reply(400)
+        if (status := admit(self.client(), size)) is not None:
+            return self.reply(status)
+        stored = False
+        try:
+            stored = save(self.body(size))
+        finally:
+            if not stored:
+                refund(size)
+        self.reply(204 if stored else 400)
 
     def do_GET(self):
         self.reply(204 if urlsplit(self.path).path == '/api/health' else 404)
 
     def do_POST(self):
+        if not _active.acquire(blocking=False):
+            return self.reply(503)
         path = urlsplit(self.path)
         try:
             if path.path == '/api/capture':
@@ -131,11 +171,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.feedback()
             else:
                 self.reply(404)
-        except ValueError:  # malformed JSON or base64
+        except TimeoutError:
+            self.reply(408)
+        except (ValueError, RecursionError):  # malformed JSON or base64, incomplete body
             self.reply(400)
         except Exception as exc:  # never leak details to the client
             print(f'error {type(exc).__name__}: {exc}', flush=True)
             self.reply(500)
+        finally:
+            _active.release()
 
     def capture(self, query: str):
         raw = parse_qs(query).get('meta', [''])[0]
@@ -147,31 +191,32 @@ class Handler(BaseHTTPRequestHandler):
         detections = meta.get('detections')
         if not isinstance(detections, list) or not detections:
             return self.reply(400)
-        jpeg = self.body(MAX_CAPTURE_BYTES)
-        if jpeg is None or not is_jpeg(jpeg):
-            return self.reply(400)
-        if (status := admit(self.client(), len(jpeg) + len(raw))) is not None:
-            return self.reply(status)
-        store('captures', meta.get('test_run') is True, f'_p{small_int(meta.get("page"))}', jpeg, meta)
-        self.reply(204)
+
+        def save(jpeg: bytes) -> bool:
+            if not is_jpeg(jpeg):
+                return False
+            store('captures', meta.get('test_run') is True, f'_p{small_int(meta.get("page"))}', jpeg, meta)
+            return True
+
+        self.receive(MAX_CAPTURE_BYTES, save)
 
     def feedback(self):
         if self.headers.get('Content-Type') != 'application/json':
             return self.reply(400)
-        raw = self.body(MAX_FEEDBACK_BYTES)
-        if raw is None:
-            return self.reply(400)
-        data = json.loads(raw)
-        if not isinstance(data, dict) or data.get('kind') not in FEEDBACK_KINDS:
-            return self.reply(400)
-        jpeg = base64.b64decode(data.pop('crop_jpeg_base64', ''), validate=True)
-        if not is_jpeg(jpeg):
-            return self.reply(400)
-        if (status := admit(self.client(), len(raw))) is not None:
-            return self.reply(status)
-        suffix = f'_p{small_int(data.get("page"))}_c{small_int(data.get("card_number"))}'
-        store('feedback', data.get('test_run') is True, suffix, jpeg, data)
-        self.reply(204)
+
+        def save(raw: bytes) -> bool:
+            data = json.loads(raw)
+            if not isinstance(data, dict) or data.get('kind') not in FEEDBACK_KINDS:
+                return False
+            encoded = data.pop('crop_jpeg_base64', '')
+            jpeg = base64.b64decode(encoded, validate=True) if isinstance(encoded, str) else b''
+            if not is_jpeg(jpeg):
+                return False
+            suffix = f'_p{small_int(data.get("page"))}_c{small_int(data.get("card_number"))}'
+            store('feedback', data.get('test_run') is True, suffix, jpeg, data)
+            return True
+
+        self.receive(MAX_FEEDBACK_BYTES, save)
 
 
 def main():

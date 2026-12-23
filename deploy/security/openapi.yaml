@@ -1,0 +1,37 @@
+# The public upload API (deploy/scanner/upload-service), described for OWASP ZAP.
+openapi: 3.0.3
+info: {title: Scanner uploads, version: "1"}
+servers: [{url: "http://scanner"}]
+paths:
+  /api/health:
+    get:
+      responses: {"204": {description: healthy}}
+  /api/capture:
+    post:
+      parameters:
+        - name: meta
+          in: query
+          required: true
+          schema: {type: string}
+          example: '{"kind":"scanner_capture","page":1,"detections":[{"card":1}],"test_run":true}'
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema: {type: string, format: binary}
+      responses: {"204": {description: stored}, "400": {description: invalid}}
+  /api/feedback:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind: {type: string, example: user_selected_identity}
+                page: {type: integer, example: 1}
+                card_number: {type: integer, example: 2}
+                test_run: {type: boolean, example: true}
+                crop_jpeg_base64: {type: string, example: /9j/AP/Z}
+      responses: {"204": {description: stored}, "400": {description: invalid}}

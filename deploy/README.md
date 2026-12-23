@@ -161,9 +161,10 @@ ssh user@VPS 'cd /opt/stacks/scanner && docker compose exec prices rm -f /data/p
 Settings. With it on, each capture with at least one detected card (`/api/capture`) and each
 correction (`/api/feedback`) is POSTed to the scanner origin. The scanner Caddy forwards
 `/api/*` to the `uploads` service (`scanner/upload-service/server.py`, stock
-`python:3.15-alpine`, no build), which validates JPEG/JSON, limits sizes (25 MB per request),
-allows 300 uploads per visitor per hour (`PER_CLIENT_PER_HOUR`) and stops accepting at 20 GB
-(`QUOTA_GB`, answers 507). It writes `uploads/{captures,feedback}/<UTC date>/<name>.jpg + .json`;
+`python:3.15-alpine`, no build), which validates JPEG/JSON, limits sizes (8 MB per capture, 2 MB per
+correction), handles 8 uploads at a time (503 beyond that) for at most two minutes each, allows 300
+uploads per visitor per hour (`PER_CLIENT_PER_HOUR`) and stops accepting at 20 GB (`QUOTA_GB`,
+answers 507). It writes `uploads/{captures,feedback}/<UTC date>/<name>.jpg + .json`;
 automated test runs go to `*-tests/`. Visitor IPs are only used for the rate limit and are
 not stored. Caddy cannot write request bodies itself, hence the service.
 
@@ -190,6 +191,20 @@ dvc add datasets/sources/phone && dvc push && git commit -m "Pull scanner upload
 Uploaded detections are unverified proposals and user corrections are user decisions; both go
 through the normal review before they become training labels ([VIDEO_MINING.md](../docs/VIDEO_MINING.md),
 step 5).
+
+## Security checks
+
+`.github/workflows/security.yml` runs on every push and once a week, with standard scanners:
+
+- **Grype** looks for known CVEs in the container images and the web packages. It fails on a critical
+  one that has a fix. Findings that do not apply are listed with their reason in `security/grype.yaml`.
+- **OWASP ZAP** attacks the site and the upload API (`security/openapi.yaml`) on a copy of the stack
+  that runs on the GitHub runner. The live server is never attacked. Rules that do not apply go into
+  `security/zap-rules.conf`.
+
+`tests/test_upload_service.py` covers what these tools cannot know: stalled and oversized uploads,
+the rate limit and the quota. The server's own packages, the shared proxy and other stacks on the
+host are outside these checks.
 
 ## Adding the TFT app (or any other subdomain)
 

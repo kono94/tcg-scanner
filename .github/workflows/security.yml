@@ -1,0 +1,75 @@
+name: Security
+# Standard scanners against what we deploy (see deploy/README.md, "Security checks"):
+#   Grype: known CVEs in the container images and the web app's packages
+#   OWASP ZAP: active attack on the scanner stack, started here on the runner, never on the live server
+on:
+  push:
+    branches: ['**']
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRYPE: anchore/grype@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
+  ZAP: ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
+
+jobs:
+  cves:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Scan images and packages; fail on a critical CVE that has a fix
+        run: |
+          failed=0
+          for target in $(docker compose -f deploy/scanner/compose.yaml config --images | sort -u | sed 's/^/registry:/') file:web/package-lock.json; do
+            echo "::group::$target"
+            docker run --rm -v grype-db:/db -e GRYPE_DB_CACHE_DIR=/db -v "$PWD:/src:ro" -w /src "$GRYPE" \
+              "$target" -c deploy/security/grype.yaml --only-fixed --fail-on critical || failed=1
+            echo "::endgroup::"
+          done
+          exit $failed
+
+  attack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the app (without the model bundle)
+        working-directory: web
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Start the scanner stack
+        working-directory: deploy/scanner
+        env:
+          PER_CLIENT_PER_HOUR: "1000000" # the attack must reach the code behind the rate limit
+        run: |
+          mkdir -p www/refs prices/public uploads && cp -r ../../web/dist www/current && chmod 777 uploads
+          docker network create web
+          docker compose up -d scanner uploads
+          docker run --rm --network web python:3.15-alpine python -c "
+          import time, urllib.request
+          for attempt in range(20):
+              try: print(urllib.request.urlopen('http://scanner/api/health').status); break
+              except OSError: time.sleep(1)
+          else: raise SystemExit('the stack did not start')"
+          cp -r ../security /tmp/zap && chmod -R 777 /tmp/zap
+      - name: Attack the site
+        run: docker run --rm --network web -v /tmp/zap:/zap/wrk "$ZAP" zap-full-scan.py -t http://scanner/ -c zap-rules.conf -m 2 -T 15
+      - name: Attack the upload API
+        if: ${{ !cancelled() }}
+        run: docker run --rm --network web -v /tmp/zap:/zap/wrk "$ZAP" zap-api-scan.py -t openapi.yaml -f openapi -c zap-rules.conf -T 15
+      - name: The stack must have survived without errors
+        if: ${{ !cancelled() }}
+        working-directory: deploy/scanner
+        run: |
+          docker compose ps
+          docker compose logs uploads | grep -E ' error |Traceback| 500$' && exit 1
+          test "$(docker compose ps -q --status running | wc -l)" = 2

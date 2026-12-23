@@ -26,6 +26,9 @@ jobs:
       - run: npm run typecheck
       # Bundle parity tests skip without the DVC bundle; they are not verified here.
       - run: npm test
+      - name: Upload and price service tests
+        working-directory: .
+        run: python3 -m unittest tests.test_upload_service tests.test_card_prices
 
   deploy:
     needs: verify

@@ -1,0 +1,4 @@
+# Findings that do not apply here. Each entry needs its reason.
+ignore:
+  # The flaw is in GDAL's bundled zlib (contrib/infback9), which neither Alpine's zlib nor Caddy contains.
+  - vulnerability: CVE-2026-4738
