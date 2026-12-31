@@ -2,8 +2,8 @@
 
 Only the sets from Base Set to Neo Destiny carry the stamp, always in the same three places: left below
 the artwork on Pokémon, bottom left on Trainers, top right on Energy. The stamp is compared with the median of the
-references' stamps by normalised correlation. Found means 1st Edition; a readable empty place rules it
-out; a place with glare, or a result in between, leaves the edition open.
+references' stamps by normalised correlation. Found means 1st Edition; a readable empty place on a card
+whose border shows that it is framed correctly rules it out; anything else leaves the edition open.
 """
 
 import cv2
@@ -21,6 +21,9 @@ FOUND, ABSENT = 0.82, 0.6
 # An empty place counts only where a stamp would show: evenly lit, not bright, hardly a blown-out pixel.
 # On simulated glare one hidden stamp in several hundred passes; on clean cards four of five places do.
 MAX_SPREAD, MAX_LIGHT, MAX_GLARE = 0.35, 220, 0.02
+# The yellow border ends 15 to 25 pixels from the card's edge on every reference. Elsewhere the card is cut
+# off or framed wrongly, and the stamp may lie outside the searched part.
+BORDER_FROM, BORDER_TO, BORDER_MAX, BORDER_CHANGE = 5, 15, 32, 28
 
 
 def gray(image):
@@ -37,20 +40,44 @@ def templates(template):
     return out
 
 
-def window(image, place):
-    """The searched part of an RGB card of CARD size."""
+def region(place):
+    """The looked-at part of a card of CARD size, from the nearest edge to beyond the stamp: x, y, width, height."""
     x, y = PLACES[place]
-    return image[y - REACH:y + SIZE[1] + REACH, x - REACH:x + SIZE[0] + REACH]
+    left, top = 0 if place == 'left' else x - REACH, 0 if place == 'top' else y - REACH
+    right, bottom = x + SIZE[0] + REACH, CARD[1] if place == 'bottom' else y + SIZE[1] + REACH
+    return left, top, right - left, bottom - top
+
+
+def window(image, place):
+    x, y, width, height = region(place)
+    return image[y:y + height, x:x + width]
+
+
+def searched(part, place):
+    """The part of a window in which the stamp is searched, without the way to the card's edge."""
+    left, top = PLACES[place][0] - REACH - region(place)[0], PLACES[place][1] - REACH - region(place)[1]
+    return part[top:top + SIZE[1] + 2 * REACH, left:left + SIZE[0] + 2 * REACH]
 
 
 def stamp_score(image, place, forms):
-    part = gray(window(image, place))
+    part = gray(searched(window(image, place), place))
     return max(float(cv2.minMaxLoc(cv2.matchTemplate(part, t, cv2.TM_CCOEFF_NORMED))[1]) for t in forms)
+
+
+def framed(image, place):
+    """Whether the yellow border beside the stamp has its usual width."""
+    part = window(image, place).astype(np.float32)
+    lines = {'left': part, 'bottom': part[::-1].transpose(1, 0, 2), 'top': part.transpose(1, 0, 2)}[place]
+    depth = lines[REACH:-REACH].mean(axis=0)
+    red, green, blue = border = depth[BORDER_FROM:BORDER_TO].mean(axis=0)
+    if red < green or red - blue < 45 or green - blue < 25:
+        return False
+    return bool((np.abs(depth[BORDER_TO:BORDER_MAX + 1] - border).max(axis=1) > BORDER_CHANGE).any())
 
 
 def readable(image, place):
     """Whether a stamp would be visible in its place."""
-    part = window(image, place)
+    part = searched(window(image, place), place)
     light = cv2.GaussianBlur(gray(part), (0, 0), 2)[REACH:-REACH, REACH:-REACH]
     low, middle, high = np.percentile(light, [5, 50, 95])
     return bool((high - low) / max(middle, 30) <= MAX_SPREAD and light.max() <= MAX_LIGHT and (part.min(axis=2) > 240).mean() <= MAX_GLARE)
@@ -61,4 +88,4 @@ def read_stamp(image, place, forms):
     score = stamp_score(image, place, forms)
     if score >= FOUND:
         return '1st Edition'
-    return 'Unlimited' if score <= ABSENT and readable(image, place) else None
+    return 'Unlimited' if score <= ABSENT and readable(image, place) and framed(image, place) else None

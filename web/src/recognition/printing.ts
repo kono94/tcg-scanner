@@ -28,6 +28,10 @@ export interface PrintingReading {
   code: string | null;
   language: string | null;
   edition: Edition | null;
+  /** Reverse holo or not (Pokémon); absent or null while open. */
+  reverse?: boolean | null;
+  /** The versions `reverse` speaks about: a reader knows the reverse holo of its own sets only. */
+  reverseOf?: string[];
 }
 
 /** Log probabilities of one strip: `steps` x `classes`. */

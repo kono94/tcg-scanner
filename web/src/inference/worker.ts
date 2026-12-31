@@ -7,6 +7,8 @@ import { rgbFromRGBA, type Quad, type RGBImage } from '../vision/image';
 import { letterboxFor, portraitQuad } from '../vision/quad';
 import { boxOfQuad, decodePose } from '../vision/pose';
 import { CANONICAL_HEIGHT, CANONICAL_WIDTH, encoderTensor, warpCard, warpRegion } from '../vision/preprocess';
+import { PATTERN_CARD, PATTERN_INPUT, patternTensor, reverseFromPattern } from '../recognition/foil-pattern';
+import { LOGO_INPUT, LOGO_REGION, logoTensor, reverseFromLogo } from '../recognition/set-logo';
 import { STAMP_CARD, stampReader, stampRegion } from '../recognition/stamp';
 import { CARD, combineReadings, INPUT, readPrinting, stripTensor, ZONE, type PrintingReading } from '../recognition/printing';
 import type { BundleManifest, FromWorker, Provider, Quality, ToWorker } from './protocol';
@@ -284,7 +286,8 @@ function quality(quad: Quad, crop: RGBImage): Quality {
   let bright = 0;
   const d = crop.data;
   for (let i = 0; i < d.length; i += 3) if (d[i] > 240 && d[i + 1] > 240 && d[i + 2] > 240) bright++;
-  return { shortSide: Math.min(...edges), glare: bright / (d.length / 3) };
+  const { width, height } = capture!.image, cut = quad.some(([x, y]) => x < 2 || y < 2 || x > width - 3 || y > height - 3);
+  return { shortSide: Math.min(...edges), glare: bright / (d.length / 3), ...(cut ? { cut } : {}) };
 }
 
 async function bitmapOf(image: RGBImage): Promise<ImageBitmap> {
@@ -336,17 +339,18 @@ async function extract(msg: Extract<ToWorker, { type: 'extract' }>) {
   post({ type: 'extracted', requestId: msg.requestId, canonical, display, thumb, zone, quality: q, appearance: appearanceFingerprint(crop) });
 }
 
-let reader: Promise<ort.InferenceSession> | null = null;
-
-/** The reader runs on the CPU path everywhere: small, rarely needed, and the GPU sessions stay as they are. */
-function printingReader(): Promise<ort.InferenceSession> {
-  const { path } = manifest!.printing!;
-  const base = modelUrls!.detector.slice(0, modelUrls!.detector.indexOf(manifest!.detector.fp16?.path ?? manifest!.detector.path));
-  reader ??= fetchCached(`${base}${path}?v=${manifest!.version}`, modelUrls!.cache, 'reader')
-    .then((bytes) => ort.InferenceSession.create(new Uint8Array(bytes), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }));
-  reader.catch(() => { reader = null; });
-  return reader;
+/** The readers run on the CPU path everywhere: small, rarely needed, and the GPU sessions stay as they are. */
+function onDemand(variant: () => { path: string }): () => Promise<ort.InferenceSession> {
+  let session: Promise<ort.InferenceSession> | null = null;
+  return () => {
+    const base = modelUrls!.detector.slice(0, modelUrls!.detector.indexOf(manifest!.detector.fp16?.path ?? manifest!.detector.path));
+    session ??= fetchCached(`${base}${variant().path}?v=${manifest!.version}`, modelUrls!.cache, 'reader')
+      .then((bytes) => ort.InferenceSession.create(new Uint8Array(bytes), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }));
+    session.catch(() => { session = null; });
+    return session;
+  };
 }
+const printingReader = onDemand(() => manifest!.printing!), setLogoModel = onDemand(() => manifest!.setLogo!), foilPatternModel = onDemand(() => manifest!.foilPattern!);
 
 let zoneCtx: OffscreenCanvasRenderingContext2D | null = null;
 
@@ -377,22 +381,38 @@ async function readZone(msg: Extract<ToWorker, { type: 'read-printing' }>) {
 
 let readStampPart: ReturnType<typeof stampReader> | null = null;
 
-function readStamp(msg: Extract<ToWorker, { type: 'read-stamp' }>) {
-  const started = performance.now(), { source } = msg, region = stampRegion(msg.place);
+async function readMark(msg: Extract<ToWorker, { type: 'read-mark' }>) {
+  const started = performance.now(), { source, mark } = msg;
+  const card = mark === 'foil-pattern' ? PATTERN_CARD : STAMP_CARD, region = mark === 'foil-pattern' ? { x: 0, y: 0, ...PATTERN_CARD } : mark === 'set-logo' ? LOGO_REGION : stampRegion(mark);
   let part: RGBImage;
   if ('card' in source) {
     zoneCtx = context(zoneCtx, region.width, region.height);
-    zoneCtx.drawImage(source.card, -region.x, -region.y, STAMP_CARD.width, STAMP_CARD.height);
+    zoneCtx.drawImage(source.card, -region.x, -region.y, card.width, card.height);
     source.card.close();
     part = rgbFromRGBA(zoneCtx.getImageData(0, 0, region.width, region.height).data, region.width, region.height);
   } else {
     if (!capture || capture.id !== source.captureId) throw new Error('Capture was released');
-    part = warpRegion(capture.image, source.quad, STAMP_CARD.width, STAMP_CARD.height, region);
+    part = warpRegion(capture.image, source.quad, card.width, card.height, region);
   }
-  readStampPart ??= stampReader(manifest!.stamp!);
-  const { score, edition } = readStampPart(part), ms = Math.round(performance.now() - started);
-  debug('stamp', { place: msg.place, score: +score.toFixed(3), edition, ms });
-  post({ type: 'printing-read', requestId: msg.requestId, reading: { code: null, language: null, edition }, ms });
+  const reading: PrintingReading = { code: null, language: null, edition: null };
+  let score: number;
+  if (mark === 'set-logo') {
+    const model = await setLogoModel();
+    const out = await model.run({ image: new ort.Tensor('float32', logoTensor(part), [1, LOGO_INPUT.height, LOGO_INPUT.width, 3]) });
+    score = (out.logo.data as Float32Array)[0];
+    reading.reverse = reverseFromLogo(score);
+  } else if (mark === 'foil-pattern') {
+    const model = await foilPatternModel();
+    const out = await model.run({ image: new ort.Tensor('float32', patternTensor(part), [1, PATTERN_INPUT.height, PATTERN_INPUT.width, 3]) });
+    score = (out.pattern.data as Float32Array)[0];
+    reading.reverse = reverseFromPattern(score);
+  } else {
+    readStampPart ??= stampReader(manifest!.stamp!);
+    ({ score, edition: reading.edition } = readStampPart(part, mark));
+  }
+  const ms = Math.round(performance.now() - started);
+  debug('mark', { mark, score: +score.toFixed(3), edition: reading.edition, reverse: reading.reverse, ms });
+  post({ type: 'printing-read', requestId: msg.requestId, reading, ms });
 }
 
 async function readPixels(zone: RGBImage, codes: string[]): Promise<PrintingReading> {
@@ -481,7 +501,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
       else if (msg.type === 'embed') await embedSaved(msg);
       else if (msg.type === 'extract') await extract(msg);
       else if (msg.type === 'read-printing') await readZone(msg);
-      else if (msg.type === 'read-stamp') readStamp(msg);
+      else if (msg.type === 'read-mark') await readMark(msg);
       else if (msg.type === 'fingerprint') {
         try {
           const ctx = context(null, msg.bitmap.width, msg.bitmap.height);
@@ -495,7 +515,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
       else if (msg.type === 'encode-capture') await encodeCapture(msg);
     } catch (err) {
       const tag = msg.type === 'recognize' ? { captureId: msg.captureId, instanceId: msg.instanceId, revision: msg.revision }
-        : msg.type === 'detect' ? { captureId: msg.captureId } : msg.type === 'crop' || msg.type === 'embed' || msg.type === 'extract' || msg.type === 'read-printing' || msg.type === 'read-stamp' || msg.type === 'fingerprint' || msg.type === 'encode-capture' ? { requestId: msg.requestId } : {};
+        : msg.type === 'detect' ? { captureId: msg.captureId } : msg.type === 'crop' || msg.type === 'embed' || msg.type === 'extract' || msg.type === 'read-printing' || msg.type === 'read-mark' || msg.type === 'fingerprint' || msg.type === 'encode-capture' ? { requestId: msg.requestId } : {};
       post({ type: 'error', ...tag, message: (err as Error).message ?? String(err) });
     }
   });

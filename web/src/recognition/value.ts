@@ -2,6 +2,7 @@
 // Missing prices are unknown, never zero. Ranges are envelopes, not confidence intervals.
 import type { CatalogCard } from './catalog';
 import type { MatchResult } from './policy';
+import type { PrintingReading } from './printing';
 
 /** A quote estimated from the other market's price at a recorded exchange rate. */
 export interface Conversion {
@@ -65,6 +66,8 @@ export interface ValueSummary {
   likely: (VersionPrice & { assumed: boolean }) | null;
   /** The most expensive version not ruled out, when it is worth more than the likely one. */
   potential: VersionPrice | null;
+  /** A finish of the shown version that is still open and would be worth far less than its price. */
+  drop: VersionPrice | null;
   /** Finishes and editions of the shown version, the assumed one first; empty when there is no choice. */
   finishes: string[];
   /** Range over the catalog versions, each in the finish its quote stands for. */
@@ -99,25 +102,40 @@ export function quoteInFinish(quote: Quote | null, finish: string | null | undef
   return other ? { ...own, amount: other.amount, finish, avg7: undefined, converted: other.converted } : null;
 }
 
-/** The quote of a chosen finish, else of the edition read on the card where the market lists it; otherwise open. */
-export function quoteForCard(quote: Quote | null, finish: string | null | undefined, edition: string | null | undefined): Quote | null {
-  if (!quote || finish || !edition) return quoteInFinish(quote, finish);
-  const all = [quote.finish, ...(quote.finishes ?? []).map((f) => f.finish)].filter((f): f is string => !!f);
-  const read = finishOfEdition(all, edition);
-  if (read) return quoteInFinish(quote, read);
-  if (edition !== 'Unlimited' || !quote.finish || isEdition(quote.finish)) return quote;
-  // No edition on the card: those finishes are out, the others stay open (Shadowless).
-  const finishes = quote.finishes?.filter((f) => !isEdition(f.finish));
-  return { ...quote, finishes: finishes?.length ? finishes : undefined };
+/** What was read on the card that rules finishes out. */
+export type FinishEvidence = Pick<PrintingReading, 'edition' | 'reverse'>;
+
+/** What a reading says about one version: a reverse holo is only known among the versions its reader knows. */
+export function evidenceFor(id: string, read: PrintingReading | undefined): FinishEvidence | undefined {
+  return read && { edition: read.edition, reverse: read.reverseOf && !read.reverseOf.includes(id) ? null : read.reverse };
 }
 
+/** The quote of a chosen finish, else of the finishes that fit what was read on the card; several stay open. */
+export function quoteForCard(quote: Quote | null, finish: string | null | undefined, read: FinishEvidence | undefined): Quote | null {
+  if (!quote || finish || !read) return quoteInFinish(quote, finish);
+  const all = [quote.finish, ...(quote.finishes ?? []).map((f) => f.finish)].filter((f): f is string => !!f);
+  const left = finishesLeft(all, read);
+  if (left.length === all.length) return quote;
+  const first = quoteInFinish(quote, left[0])!, finishes = quote.finishes!.filter((f) => f.finish !== left[0] && left.includes(f.finish));
+  return finishes.length ? { ...first, finishes } : first;
+}
+
+const isReverse = (finish: string) => finish.startsWith('Reverse');
 const isEdition = (finish: string) => finish.startsWith('1st Edition') || finish === 'Limited';
 
-/** The listed finish an edition read on the card stands for ("1st Edition Holofoil"); undefined when several or none fit. */
-export function finishOfEdition(finishes: readonly string[], edition: string | null | undefined): string | undefined {
-  if (!edition || finishes.includes(edition)) return edition ?? undefined;
-  const fit = edition === '1st Edition' ? finishes.filter((f) => f.startsWith(edition)) : edition === 'Unlimited' ? finishes.filter((f) => !isEdition(f)) : [];
-  return fit.length === 1 ? fit[0] : undefined;
+/** The listed finishes that fit what was read, in their order. Evidence no listed finish fits is left aside. */
+function finishesLeft(finishes: readonly string[], { edition, reverse }: FinishEvidence): string[] {
+  let left = [...finishes];
+  const keep = (fits: (f: string) => boolean) => { const some = left.filter(fits); if (some.length) left = some; };
+  if (edition) keep(left.includes(edition) ? (f) => f === edition : edition === 'Unlimited' ? (f) => !isEdition(f) : (f) => f.startsWith(edition));
+  if (typeof reverse === 'boolean') keep((f) => isReverse(f) === reverse);
+  return left;
+}
+
+/** The one listed finish that fits what was read on the card; undefined when nothing was read or several fit. */
+export function finishRead(finishes: readonly string[], read: FinishEvidence | undefined): string | undefined {
+  const left = read && (read.edition || typeof read.reverse === 'boolean') ? finishesLeft(finishes, read) : [];
+  return left.length === 1 ? left[0] : undefined;
 }
 
 /** Every sellable version behind a quote, the one it stands for first. */
@@ -132,13 +150,20 @@ export function materialVersion(options: readonly VersionPrice[], base: number |
   return top && top.amount >= settings.valuableAmount && (base === null || top.amount >= base * settings.spreadRatio) ? top : null;
 }
 
+/** The cheapest other finish of a valuable quote when it would change the value materially. */
+export function materialDrop(id: string, quote: Quote, settings = DEFAULT_VALUE_SETTINGS): VersionPrice | null {
+  const [own, ...others] = versionPrices(id, quote);
+  const low = others.reduce<VersionPrice | null>((best, o) => (!best || o.amount < best.amount ? o : best), null);
+  return low && own.amount >= settings.valuableAmount && own.amount >= low.amount * settings.spreadRatio ? low : null;
+}
+
 export function highest(options: readonly VersionPrice[]): VersionPrice | null {
   return options.reduce<VersionPrice | null>((best, o) => (!best || o.amount > best.amount ? o : best), null);
 }
 
 export function summarizeValue(match: MatchResult, quotes: ReadonlyMap<string, Quote | null>, settings = DEFAULT_VALUE_SETTINGS): ValueSummary {
   const versions = match.plausible;
-  const quoteOf = (c: CatalogCard) => quoteForCard(quotes.get(c.id) ?? null, match.finish, match.reading?.edition);
+  const quoteOf = (c: CatalogCard) => quoteForCard(quotes.get(c.id) ?? null, match.finish, evidenceFor(c.id, match.reading));
   const priced = versions.map((c) => ({ card: c, quote: quoteOf(c) })).filter((v): v is { card: CatalogCard; quote: Quote } => v.quote !== null);
   const currencies = new Set(priced.map((p) => p.quote.currency));
   if (currencies.size > 1) throw new Error('Mixed currencies need an explicit conversion');
@@ -171,6 +196,7 @@ export function summarizeValue(match: MatchResult, quotes: ReadonlyMap<string, Q
     preferred,
     likely,
     potential: top && likely && top.amount > likely.amount ? top : null,
+    drop: shown && materialDrop(shown.card.id, shown.quote, settings),
     finishes: listed?.finishes?.length ? versionPrices(open!.id, listed).flatMap((v) => v.finish ?? []) : [],
     low: amounts.length ? Math.min(...amounts) : null,
     high: complete && amounts.length ? Math.max(...amounts) : null,

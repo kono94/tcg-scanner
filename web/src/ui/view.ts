@@ -10,7 +10,7 @@ import { Catalog, gameName, isArtwork, languageName, versionsOf, type CatalogCar
 import type { Hit } from '../recognition/gallery';
 import { candidates, displayCard, dominantGame, type Candidate, type MatchResult } from '../recognition/policy';
 import type { Holding, PriceSeries, ValueSeries } from '../prices/history';
-import { finishName, finishOfEdition, formatMoney, formatQuote, formatRange, type ValueSummary, type VersionPrice } from '../recognition/value';
+import { evidenceFor, finishName, finishRead, formatMoney, formatQuote, formatRange, type ValueSummary, type VersionPrice } from '../recognition/value';
 import { priceHistoryBlock, trendText, valueHistoryBlock } from './price-chart';
 import { pageCounts, type AttentionReason, type CardInstance, type PageState } from '../session/page';
 import type { Quad } from '../vision/image';
@@ -248,18 +248,25 @@ function potentialText(p: VersionPrice, currency: string, catalog: Catalog, show
   return `Up to ${formatMoney(p.amount, currency, p.converted)} if ${text}`;
 }
 
+/** "Only €3.00 if Reverse holo": the shown price assumes a finish, and another open one is worth far less. */
+function dropText(p: VersionPrice, currency: string): string {
+  return `Only ${formatMoney(p.amount, currency, p.converted)} if ${finishName(p.finish ?? '')}`;
+}
+
 /** What the scanner read on the card, e.g. "Read on the card: STON-DE014 · German · 1st Edition". */
 function readingText(r: PrintingReading | undefined): string | null {
-  if (!r?.code && !r?.edition) return null;
-  if (!r.code && r.edition === 'Unlimited') return 'Read on the card: no 1st Edition mark';
-  return `Read on the card: ${[r.code, r.language && languageName(r.language), r.edition && finishName(r.edition)].filter(Boolean).join(' · ')}`;
+  const reverse = r?.reverse ? 'Reverse holo' : r?.reverse === false && r.reverseOf?.length ? 'not a reverse holo' : null;
+  if (!r || !(r.code || r.edition || reverse)) return null;
+  const edition = !r.code && r.edition === 'Unlimited' ? 'no 1st Edition mark' : r.edition && finishName(r.edition);
+  return `Read on the card: ${[r.code, r.language && languageName(r.language), edition, reverse].filter(Boolean).join(' · ')}`;
 }
 
 /** What the shown price does not tell apart although it was read on the card; null when it fits. */
 function priceBasisText(r: PrintingReading | undefined, finishes: readonly string[], price: { currency: string; converted: boolean } | null): string | null {
   if (!r || !price) return null;
   const notes = [];
-  if (r.edition && r.edition !== 'Unlimited' && !finishOfEdition(finishes, r.edition)) notes.push(`No separate ${finishName(r.edition)} price is known, so this is the general price.`);
+  if (r.edition && r.edition !== 'Unlimited' && !finishRead(finishes, { edition: r.edition })) notes.push(`No separate ${finishName(r.edition)} price is known, so this is the general price.`);
+  if (r.reverse && !finishes.some((f) => f.startsWith('Reverse'))) notes.push('No separate Reverse holo price is known, so this is the general price.');
   if (r.language && r.language !== 'en') notes.push(price.currency === 'EUR' && !price.converted ? 'Cardmarket has one price for all languages.' : 'US price of the English card.');
   return notes.join(' ') || null;
 }
@@ -1555,6 +1562,7 @@ export class View {
         wrap.append(el('div', 'big', `from ${formatMoney(v.cheapest, v.currency)}`), el('div', 'k', 'Cheapest version, until the printing is known'));
       }
       if (v?.potential) wrap.append(el('div', 'potential', potentialText(v.potential, v.currency, catalog, pricedId(saved))));
+      if (v?.drop) wrap.append(el('div', 'potential', dropText(v.drop, v.currency)));
       if (v?.finishes?.length) wrap.append(finishPicker(v.finishes, savedFinish(saved), (f) => this.handlers.savedChooseFinish(f)));
       const shownFinish = savedFinish(saved);
       if (this.closeUpHelps(saved, current, catalog)) wrap.append(...this.closeUpButton(sc.closeUp));
@@ -1797,6 +1805,7 @@ export class View {
     const block = el('div', 'val');
     block.append(el('div', 'big', v.preferred ? formatQuote(v.preferred) : v.likely ? `from ${formatMoney(v.likely.amount, v.currency!, v.likely.converted)}` : 'Value unknown'));
     if (v.potential) block.append(el('div', 'potential', potentialText(v.potential, v.currency!, catalog, pref?.id)));
+    if (v.drop) block.append(el('div', 'potential', dropText(v.drop, v.currency!)));
     const read = readingText(m.reading);
     if (read) block.append(el('div', 'k', read));
     const basis = priceBasisText(m.reading, v.finishes, v.preferred && { currency: v.preferred.currency, converted: !!v.preferred.converted });
@@ -1804,7 +1813,7 @@ export class View {
     block.append(el('div', 'k', [!v.preferred && v.likely ? 'Cheapest version' : '', pref ? languageName(pref.language) + (m.languageAssumed ? ' assumed' : '') : '', v.source && v.asOf ? `${v.source.split(' (')[0]}, ${v.asOf}` : ''].filter(Boolean).join(' · ')));
     const trend = v.preferred && trendText(v.preferred.amount, v.preferred.avg7, v.preferred.currency);
     if (trend) block.append(el('div', 'k', trend));
-    const finish = m.finish ?? finishOfEdition(v.finishes, m.reading?.edition);
+    const finish = m.finish ?? finishRead(v.finishes, evidenceFor(pref?.id ?? '', m.reading));
     if (v.finishes.length) block.append(finishPicker(v.finishes, finish, (f) => this.handlers.chooseFinish(card.id, f)));
     if (pref && (!finish || finish === v.finishes[0])) block.append(priceHistoryBlock(pref.id, this.handlers.priceHistory));
     // Other versions only when they could change the value.

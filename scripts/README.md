@@ -29,6 +29,7 @@ project environment, for example `.env/bin/python scripts/release/update_prices.
 | `release/` | `export_browser_models.py` | ONNX export + parity fixtures → `models/browser-export/` |
 | | `build_printing_reader.py` | set-code and edition reader → `models/printing-reader/` |
 | | `build_stamp_reader.py` | 1st Edition stamp of old Pokémon cards → `models/printing-reader/pokemon-stamp.json` |
+| | `build_reverse_readers.py` | Pokémon reverse holos: export of `training/recognition/train_set_logo.py` and `train_foil_pattern.py` runs → `models/printing-reader/set-logo.*`, `foil-pattern.*` |
 | | `evaluate_printing.py` | that reader on the labelled phone captures: correct / wrong / open, and the missing-printing trap |
 | | `build_browser_bundle.py` | content-versioned bundle → `web/public/bundle` |
 | | `evaluate_card_backs.py` | card-back rows against real fronts and held-out backs |

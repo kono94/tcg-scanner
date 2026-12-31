@@ -12,7 +12,7 @@ Pokémon/One Piece rows are unchanged. The detector now comes from the export fo
 per-build re-export, so rebuilding with the same inputs gives the same bundle version.
 
 Bundle `983860a3576f2f7f` (2026-12-31) is built locally and **not deployed**. It adds the printing reader
-(`reader.fp16.onnx`, 6.2 MB, loaded on first use), the 1st Edition stamp of old Pokémon cards (in the manifest; its place in the catalog), prices per finish and edition, Cardmarket and TCGplayer prices for Yu-Gi-Oh!
+(`reader.fp16.onnx`, 6.2 MB, loaded on first use), the 1st Edition stamp of old Pokémon cards (in the manifest; its place in the catalog), the readers for reverse holos of later EX sets and Legendary Collection (`set-logo.fp16.onnx`, `foil-pattern.fp16.onnx`, 0.4 MB each, loaded on first use; their cards are marked `reverse` in the catalog), prices per finish and edition, Cardmarket and TCGplayer prices for Yu-Gi-Oh!
 and the Pokémon same-artwork groups. Rows and the other models are unchanged; 83,973 of 101,754 entries have a price.
 
 | Content | Rows / entries |

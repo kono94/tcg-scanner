@@ -2,9 +2,8 @@
 // a single bounded recognizer and explicit per-card states (docs/SCANNER_UX.md).
 import { Catalog } from '../recognition/catalog';
 import type { Hit } from '../recognition/gallery';
-import { applyPrinting, decideMatch, printingCodes, stampPlace, userChoiceMatch, type BackThresholds, type MatchDecision, type MatchThresholds } from '../recognition/policy';
+import { applyPrinting, cardMarks, decideMatch, lastingReading, printingCodes, readMarks, type CardMark, userChoiceMatch, type BackThresholds, type MatchDecision, type MatchThresholds } from '../recognition/policy';
 import type { PrintingReading } from '../recognition/printing';
-import type { StampPlace } from '../recognition/stamp';
 import { summarizeValue, type ValueSettings, type ValueSummary } from '../recognition/value';
 import type { PriceService } from '../prices/service';
 import type { Quality, RecognitionStep } from '../inference/protocol';
@@ -89,7 +88,7 @@ export interface Recognizer {
   recognize(job: RecognitionJob, onStep: (step: RecognitionStep, crop?: ImageBitmap) => void): Promise<RecognitionOutput>;
   /** Set code and edition among `codes`; null when the bundle has no reader. */
   readPrinting?(source: { captureId: number; quad: Quad }, codes: string[]): Promise<PrintingReading | null>;
-  readStamp?(source: { captureId: number; quad: Quad }, place: StampPlace): Promise<PrintingReading | null>;
+  readMark?(source: { captureId: number; quad: Quad }, mark: CardMark): Promise<PrintingReading | null>;
   release(captureId: number): void;
 }
 
@@ -281,8 +280,8 @@ export class PageSession {
       for (const { id } of this.page.instances) {
         const card = this.instance(id);
         if (!card?.hits || !card.decision || card.decision.kind === 'back' || card.userChoice || this.wasRead.has(card.hits) || captureId === null) continue;
-        const source = { captureId, quad: card.quad }, codes = printingCodes(card.hits, this.options.catalog), place = stampPlace(card.decision, this.options.catalog);
-        const read = codes.length ? this.recognizer.readPrinting?.(source, codes) : place ? this.recognizer.readStamp?.(source, place) : undefined;
+        const source = { captureId, quad: card.quad }, codes = printingCodes(card.hits, this.options.catalog), marks = card.quality?.cut || !this.recognizer.readMark ? [] : cardMarks(card.decision, this.options.catalog);
+        const read = codes.length ? this.recognizer.readPrinting?.(source, codes) : marks.length ? readMarks(marks, (mark) => this.recognizer.readMark!(source, mark)) : undefined;
         if (!read) continue;
         this.wasRead.add(card.hits);
         // A released capture or a reader that does not load leaves the printing open.
@@ -345,8 +344,8 @@ export class PageSession {
     const card = this.instance(id);
     if (!card || card.state === 'queued' || card.state === 'recognizing' || card.state === 'verifying') return;
     const chosen = userChoiceMatch(this.options.catalog, identity, card.hits ?? [], this.options.preferredLanguage(), languageConfirmed, this.options.thresholds);
-    const read = card.decision?.kind === 'matched' ? card.decision.reading : undefined;
-    const decision = read?.edition ? { ...chosen, reading: { ...read, code: null } } : chosen; // the edition was read, whatever the printing
+    const reading = card.decision?.kind === 'matched' ? lastingReading(card.decision.reading) : undefined;
+    const decision = reading ? { ...chosen, reading } : chosen;
     this.update(id, { state: 'confirmed', reason: null, decision, userChoice: { identity, at: this.now() }, valueState: 'loading', value: null });
     this.emit();
     void this.price(id, card.revision, this.page.generation);

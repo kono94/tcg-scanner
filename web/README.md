@@ -287,7 +287,7 @@ Unit tests read fixtures from `models/browser-export/gpu-20261017` and the sibli
 ## Layout
 
 - `src/vision/`: tcg-full-card-v1 warp/resize/normalize (bit-exact with OpenCV on the fixtures), pose (four-corner) decode, legacy OBB decode, NMS.
-- `src/recognition/`: gallery search, catalog families, match policy, set-code and edition reader, 1st Edition stamp, value ranges.
+- `src/recognition/`: gallery search, catalog families, match policy, set-code and edition reader, 1st Edition stamp, reverse holos (set logo, foil pattern), value ranges.
 - `src/capture/`: stability monitor and capture cycle (pure, timestamp-driven).
 - `src/session/page.ts`: page instances, one bounded recognizer, retries, timeouts, generation guards.
 - `src/batch/`: batch workflow (capture → stored crops → background recognition queue persisted in the Collection).

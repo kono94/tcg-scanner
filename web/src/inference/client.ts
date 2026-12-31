@@ -2,8 +2,8 @@
 import { trace } from '../debug';
 import type { RecognitionJob, RecognitionOutput, Recognizer } from '../session/page';
 import type { Hit } from '../recognition/gallery';
+import type { CardMark } from '../recognition/policy';
 import type { PrintingReading } from '../recognition/printing';
-import type { StampPlace } from '../recognition/stamp';
 import type { Quad } from '../vision/image';
 import type { OrientedBox } from '../vision/quad';
 import type { BundleManifest, FromWorker, Provider, Quality, RecognitionStep, ToWorker } from './protocol';
@@ -217,13 +217,13 @@ export class WorkerRecognizer implements Recognizer {
     return this.requestReading({ photo }, codes, [photo]);
   }
 
-  /** Whether a card carries the 1st Edition stamp, from the held capture or its stored display crop; null without the template in the bundle. */
-  async readStamp(source: { captureId: number; quad: Quad } | Blob, place: StampPlace): Promise<PrintingReading | null> {
-    if (!this.manifest.stamp) return null;
+  /** Whether a card carries a mark, from the held capture or its stored display crop; null without its reader in the bundle. */
+  async readMark(source: { captureId: number; quad: Quad } | Blob, mark: CardMark): Promise<PrintingReading | null> {
+    if (!(mark === 'set-logo' ? this.manifest.setLogo : mark === 'foil-pattern' ? this.manifest.foilPattern : this.manifest.stamp)) return null;
     await this.ready;
-    if (!(source instanceof Blob)) return this.request((requestId) => ({ type: 'read-stamp', requestId, source, place }), []);
+    if (!(source instanceof Blob)) return this.request((requestId) => ({ type: 'read-mark', requestId, source, mark }), []);
     const card = await createImageBitmap(source, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-    return this.request((requestId) => ({ type: 'read-stamp', requestId, source: { card }, place }), [card]);
+    return this.request((requestId) => ({ type: 'read-mark', requestId, source: { card }, mark }), [card]);
   }
 
   private requestReading(source: Extract<ToWorker, { type: 'read-printing' }>['source'], codes: string[], transfer: Transferable[]): Promise<PrintingReading | null> {

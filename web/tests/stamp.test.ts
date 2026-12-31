@@ -5,9 +5,9 @@ import { BatchSession, type BatchBackend, type BatchStore } from '../src/batch/s
 import type { SavedPage } from '../src/collection/store';
 import type { PriceService } from '../src/prices/service';
 import { Catalog, type CatalogCard } from '../src/recognition/catalog';
-import { applyPrinting, decideMatch, stampPlace } from '../src/recognition/policy';
+import { applyPrinting, cardMarks, decideMatch } from '../src/recognition/policy';
 import { stampReader, stampRegion, type StampPlace, type StampTemplate } from '../src/recognition/stamp';
-import { finishOfEdition, quoteForCard, summarizeValue, type Quote } from '../src/recognition/value';
+import { finishRead, quoteForCard, summarizeValue, type Quote } from '../src/recognition/value';
 import { PageSession } from '../src/session/page';
 import { boxCorners } from '../src/vision/quad';
 
@@ -22,16 +22,23 @@ describe.skipIf(!existsSync(parity))('1st Edition stamp', () => {
     expect(new Set(rows.map((r) => r.place)).size).toBe(3);
     expect(new Set(rows.map((r) => r.edition)).size).toBe(3);
     for (const r of rows) {
-      const { width, height } = stampRegion(r.place), got = read({ width, height, data: new Uint8Array(Buffer.from(r.window, 'base64')) });
+      const { width, height } = stampRegion(r.place), got = read({ width, height, data: new Uint8Array(Buffer.from(r.window, 'base64')) }, r.place);
       expect(Math.abs(got.score - r.score), r.card).toBeLessThan(0.002);
       expect(got.edition, r.card).toBe(r.edition);
     }
   });
 
-  it('leaves a blown-out place open', () => {
+  it('rules the stamp out only on an evenly lit, correctly framed card', () => {
     const { width, height } = stampRegion('left');
-    expect(read({ width, height, data: new Uint8Array(width * height * 3).fill(255) }).edition).toBeNull();
-    expect(read({ width, height, data: new Uint8Array(width * height * 3).fill(120) }).edition).toBe('Unlimited');
+    const part = (inner: number, border: number) => { // the yellow border is `border` pixels wide
+      const data = new Uint8Array(width * height * 3).fill(inner);
+      for (let y = 0; y < height; y++) for (let x = 0; x < border; x++) data.set([235, 200, 60], (y * width + x) * 3);
+      return { width, height, data };
+    };
+    expect(read(part(120, 20), 'left').edition).toBe('Unlimited');
+    expect(read(part(255, 20), 'left').edition).toBeNull(); // blown out
+    expect(read(part(120, 0), 'left').edition).toBeNull(); // cut off
+    expect(read(part(120, 50), 'left').edition).toBeNull(); // framed too wide
   });
 });
 
@@ -50,10 +57,10 @@ const decide = (found: ReturnType<typeof hits>, preferredLanguage = 'en') => dec
 
 describe('edition of a Pokémon card', () => {
   it('looks only at cards that can carry the stamp, their reprints included', () => {
-    expect(stampPlace(decide(hits(['neo1-9', 0.8])), catalog)).toBe('left');
-    expect(stampPlace(decide(hits(['base4-21', 0.8], ['base1-17', 0.79])), catalog)).toBe('left');
-    expect(stampPlace(decide(hits(['sv1-1', 0.8])), catalog)).toBeNull();
-    expect(stampPlace(decide(hits(['neo1-9', 0.1])), catalog)).toBeNull();
+    expect(cardMarks(decide(hits(['neo1-9', 0.8])), catalog)).toEqual(['left']);
+    expect(cardMarks(decide(hits(['base4-21', 0.8], ['base1-17', 0.79])), catalog)).toEqual(['left']);
+    expect(cardMarks(decide(hits(['sv1-1', 0.8])), catalog)).toEqual([]);
+    expect(cardMarks(decide(hits(['neo1-9', 0.1])), catalog)).toEqual([]);
   });
 
   it('rules out the sets without a 1st Edition when the stamp is found', () => {
@@ -75,12 +82,12 @@ describe('edition of a Pokémon card', () => {
   });
 
   it('knows the holo names of both editions', () => {
-    expect(quoteForCard(lugia, null, '1st Edition')).toMatchObject({ amount: 1219, finish: '1st Edition Holofoil' });
-    expect(quoteForCard(lugia, null, 'Unlimited')).toMatchObject({ amount: 321, finish: 'Unlimited Holofoil' });
-    expect(quoteForCard(lugia, '1st Edition Holofoil', 'Unlimited')?.amount).toBe(1219); // the user's choice wins
-    expect(finishOfEdition(['Normal', 'Shadowless', '1st Edition'], 'Unlimited')).toBeUndefined();
-    expect(finishOfEdition(['1st Edition', 'Limited'], 'Unlimited')).toBeUndefined();
-    expect(quoteForCard(quote(5, '1st Edition', [['Limited', 9]]), null, 'Unlimited')?.amount).toBe(5);
+    expect(quoteForCard(lugia, null, stamped)).toMatchObject({ amount: 1219, finish: '1st Edition Holofoil' });
+    expect(quoteForCard(lugia, null, plain)).toMatchObject({ amount: 321, finish: 'Unlimited Holofoil' });
+    expect(quoteForCard(lugia, '1st Edition Holofoil', plain)?.amount).toBe(1219); // the user's choice wins
+    expect(finishRead(['Normal', 'Shadowless', '1st Edition'], plain)).toBeUndefined();
+    expect(finishRead(['1st Edition', 'Limited'], plain)).toBeUndefined();
+    expect(quoteForCard(quote(5, '1st Edition', [['Limited', 9]]), null, plain)?.amount).toBe(5);
   });
 });
 
@@ -94,12 +101,22 @@ describe('reading the stamp during a scan', () => {
 
   it('settles the price in single mode', async () => {
     const asked: string[] = [];
-    const s = new PageSession({ detect: async () => detected, recognize: async () => ({ hits: found, quality, ms: { rectify: 1, embed: 1, search: 1 } }), readStamp: async (_s, place) => { asked.push(place); return stamped; }, release() {} },
+    const s = new PageSession({ detect: async () => detected, recognize: async () => ({ hits: found, quality, ms: { rectify: 1, embed: 1, search: 1 } }), readMark: async (_s, place) => { asked.push(place); return stamped; }, release() {} },
       { catalog, prices, preferredLanguage: () => 'en' });
     await s.capture(bitmap());
     await settle();
     expect(asked).toEqual(['left']);
     expect(s.page.instances[0].value).toMatchObject({ likely: { amount: 1219, assumed: false }, cue: null });
+  });
+
+  it('does not look on a card that reaches the edge of the image', async () => {
+    const asked: string[] = [];
+    const s = new PageSession({ detect: async () => detected, recognize: async () => ({ hits: found, quality: { ...quality, cut: true }, ms: { rectify: 1, embed: 1, search: 1 } }), readMark: async (_s, place) => { asked.push(place); return plain; }, release() {} },
+      { catalog, prices, preferredLanguage: () => 'en' });
+    await s.capture(bitmap());
+    await settle();
+    expect(asked).toEqual([]);
+    expect(s.page.instances[0].value).toMatchObject({ potential: { amount: 1219 } });
   });
 
   it('reads the stored display crop in batch mode', async () => {
@@ -112,7 +129,7 @@ describe('reading the stamp during a scan', () => {
       removeCrops: async () => {}, thumbUrl: async () => 'data:', loadBatch: () => null, saveBatch: () => {}, sessionId: () => 's',
     };
     const backend: BatchBackend = { detect: async () => detected, release() {}, failure: () => null, search: async () => found,
-      extract: async () => ({ canonical: blob('c'), display: blob('d'), thumb: blob('t'), quality }), readStamp: async (display) => { read.push(display); return plain; } };
+      extract: async () => ({ canonical: blob('c'), display: blob('d'), thumb: blob('t'), quality }), readMark: async (display) => { read.push(display); return plain; } };
     await new BatchSession(backend, store, { catalog, prices, preferredLanguage: () => 'en', bundleVersion: 'v1', games: () => ['pokemon'] }).capture(bitmap());
     await settle();
     expect(read).toEqual([{ tag: 'd' }]);

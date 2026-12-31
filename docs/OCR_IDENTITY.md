@@ -50,10 +50,47 @@ show it themselves, and lists where each card carries it. 908 of 940 cards are l
 The place is compared with the stamp by normalised correlation: 0.82 or more is a 1st Edition. 0.6 or less rules it out, but only
 on an evenly lit place without glare. Everything else stays open. Batch mode reads the stored display crop.
 
-Evidence so far is **simulated**: references shrunk to 150-430 px, blurred, dimmed and compressed, with and without the stamp.
-None was taken for the other without glare; covered by glare, about one stamp in several hundred passed as absent. On real
-photos only the absence was seen: no false stamp on the old cards found in video frames. No photographed card with a legible
-stamp was available, and there is no German reference, so the German stamp is assumed to look the same.
+A card that is framed wrongly shows the place next to the stamp instead, so an absent stamp counts only when the yellow border
+beside it has its usual width, and cards that reach the edge of the image are not read at all.
+
+Evidence: on **one video** of a Team Rocket 1st Edition set in toploaders (195 views at about 190-450 px) the stamp was found 79
+times and left open on nearly all other views; the only two views read as Unlimited show no stamp. Without the border check 11 views of
+stamped cards were read as Unlimited. On **simulated** references (150-430 px, blurred, dimmed, compressed) no stamp was taken for
+its absence without glare; covered by glare, about one in several hundred was. There is no German reference, so the German stamp
+is assumed to look the same. No phone photo of a stamped card has been tested.
+
+## Pokémon reverse holos (`pokemon-set-logo-v1`, `pokemon-foil-pattern-v1`)
+
+Foil looks different under every light, so a general "does it shine" test does not transfer: trained on all footage but one
+channel, it was right on about 77 % of that channel's cards. Two marks do not depend on the light and are read instead:
+
+- **Set logo** (`training/recognition/set_logo.py`): every reverse holo from EX Team Rocket Returns to EX Power Keepers has the
+  set's logo printed over the lower right of the artwork. Energies carry it elsewhere and are not read.
+- **Foil pattern** (`training/recognition/foil_pattern.py`): Legendary Collection reverse holos are covered by a firework pattern,
+  the border included. It also settles the set when the picture looks most like the same one in Base Set 2, Jungle, Fossil or Team Rocket,
+  because those sets had no reverse holos. XY Evolutions had some and reuses 27 of the pictures: it stays possible, since no such card was
+  available to test. The more valuable Legendary Collection version is then shown as the potential price, unless the picture itself matched it best.
+
+Each is a small network (0.4 MB; about 30 ms for the logo and 100 ms for the pattern in desktop Chrome) that answers yes, no or open. "No" hides the price of the reverse holo, so
+it needs a probability of 0.03 or less and speaks only about the sets the reader knows. Blur, glare and wrong frames are meant to stay open.
+
+Evidence, on YouTube channels left out of training (views, not separate cards; sources in
+[POKEMON_FINISH.md](research/POKEMON_FINISH.md)):
+
+| Reader | Reverse holos found | Wrongly ruled out | Other cards ruled out | False reverse holos |
+| --- | --- | --- | --- | --- |
+| Set logo | 84 of 126 | 1 (very blurred) | 112 of 197 | 0 |
+| Foil pattern | 21 of 42 | 0 | 319 of 418 | 0 |
+
+By situation: Neo cards in binder pockets with glare 0 false of 159, cards in toploaders 0 false of 247. The networks in the app are trained on all
+sources afterwards and have no independent score of their own. Not tested: phone photos, German cards, XY Evolutions reverse holos (same
+pictures as Legendary Collection). The corner detector often misses hand-held Legendary Collection reverse holos or frames them
+inside their foil border; such cards are never read at all.
+
+**What did not work** (not in the app, finish stays open): a network of the same kind for Expedition, Aquapolis and Skyridge, trained on
+Aquapolis and tested on a Skyridge binder of another channel, found 32 to 34 of 55 to 57 reverse holos but called 8 to 10 of about 90 other cards
+reverse holo, nearly all of them holos (two labels were wrong and are corrected), also with the picture covered. For EX Ruby & Sapphire to FireRed & LeafGreen it found none of the
+6 reverse holos of other channels with confidence. More footage of those sets, from several channels, is needed.
 
 ## Identity rules
 

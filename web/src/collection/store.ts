@@ -3,7 +3,7 @@
 // Saving the same page generation again replaces it: quantities never double.
 import { Catalog } from '../recognition/catalog';
 import { displayCard, type MatchResult } from '../recognition/policy';
-import { convertAmount, finishOfEdition, highest, materialVersion, quoteForCard, versionPrices, type ValueSummary, type VersionPrice } from '../recognition/value';
+import { convertAmount, evidenceFor, finishRead, highest, materialDrop, materialVersion, quoteForCard, versionPrices, type ValueSummary, type VersionPrice } from '../recognition/value';
 import type { Holding } from '../prices/history';
 import type { PrintingReading } from '../recognition/printing';
 import type { PriceService } from '../prices/service';
@@ -25,6 +25,8 @@ export interface SavedValue {
   cheapest?: number | null;
   /** The most expensive version not ruled out, when it is worth more. */
   potential?: VersionPrice | null;
+  /** A finish of the priced version that is still open and would be worth far less (current values only). */
+  drop?: VersionPrice | null;
   /** The potential version would change the value materially, so it is worth a look. */
   potentialMatters?: boolean;
   /** Finishes and editions to choose from, the assumed one first (current values only). */
@@ -63,7 +65,7 @@ export interface SavedCard {
   /** Batch mode: job token of a card waiting to be checked ('queued'); late results for another token are dropped. */
   queued?: number;
   /** Crop quality measured when the card was extracted (capture pixels, glare fraction). */
-  quality?: { shortSide: number; glare: number };
+  quality?: { shortSide: number; glare: number; cut?: boolean };
   /** Closest catalog matches at recognition time (kept for unresolved cards), with the bundle version used. */
   hits?: { identity: string; score: number }[];
   bundle?: string;
@@ -389,10 +391,9 @@ export function pricedId(c: SavedCard): string | null {
   return c.preferredId === undefined ? c.identity : c.preferredId;
 }
 
-/** The finish a saved card is priced in: the user's choice, else the edition read, where the market lists it. */
+/** The finish a saved card is priced in: the user's choice, else the one that fits what was read on it. */
 export function savedFinish(c: SavedCard): string | undefined {
-  const edition = c.reading?.edition;
-  return c.finish ?? finishOfEdition(savedValue(c)?.finishes ?? [], edition);
+  return c.finish ?? finishRead(savedValue(c)?.finishes ?? [], evidenceFor(pricedId(c) ?? '', c.reading));
 }
 
 /**
@@ -409,9 +410,9 @@ export async function withCurrentPrices(pages: SavedPage[], prices: PriceService
     cards: p.cards.map((c) => {
       if (!c.identity) return { ...c, current: null };
       const versions = versionsOf(c);
-      const priced = versions.flatMap((id) => { const q = quoteForCard(quotes.get(id) ?? null, c.finish, c.reading?.edition); return q ? [{ id, q }] : []; });
+      const priced = versions.flatMap((id) => { const q = quoteForCard(quotes.get(id) ?? null, c.finish, evidenceFor(id, c.reading)); return q ? [{ id, q }] : []; });
       const listed = quotes.get(pricedId(c) ?? '') ?? null;
-      const preferred = quoteForCard(listed, c.finish, c.reading?.edition);
+      const preferred = quoteForCard(listed, c.finish, evidenceFor(pricedId(c) ?? '', c.reading));
       const amounts = priced.map(({ q }) => q.amount);
       const complete = priced.length === versions.length;
       const options = priced.flatMap(({ id, q }) => versionPrices(id, q));
@@ -429,7 +430,7 @@ export async function withCurrentPrices(pages: SavedPage[], prices: PriceService
         converted: !!preferred?.converted,
         avg7: preferred?.avg7,
         cheapest: preferred ? null : cheapest,
-        potential, potentialMatters,
+        potential, potentialMatters, drop: preferred && materialDrop(pricedId(c)!, preferred),
         finishes: listed?.finishes?.length ? versionPrices('', listed).flatMap((v) => v.finish ?? []) : [],
       } : null;
       return { ...c, current };

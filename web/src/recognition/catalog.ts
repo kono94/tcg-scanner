@@ -15,6 +15,8 @@ export interface CatalogCard {
   reprint?: string;
   /** Where the card carries the 1st Edition stamp (old Pokémon sets); absent: it has none or it is not read. */
   stamp?: StampPlace;
+  /** What its reverse holo is told by: the set logo over the artwork (later EX sets) or a foil pattern over the whole card (Legendary Collection). */
+  reverse?: 'set-logo' | 'foil-pattern';
   /** Reference image path under the curated dataset (served locally in dev). */
   ref?: string;
   /**

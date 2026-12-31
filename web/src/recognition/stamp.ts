@@ -11,13 +11,41 @@ const PLACES: Record<StampPlace, [number, number]> = { left: [29, 458], bottom: 
 const SCALES = [0.94, 1, 1.06], BLURS = [0, 1.6];
 const FOUND = 0.82, ABSENT = 0.6;
 const MAX_SPREAD = 0.35, MAX_LIGHT = 220, MAX_GLARE = 0.02;
+const BORDER_FROM = 5, BORDER_TO = 15, BORDER_MAX = 32, BORDER_CHANGE = 28;
 
 interface Gray { width: number; height: number; data: Float32Array }
 
-/** The searched part of the card warped to STAMP_CARD. */
+/** The looked-at part of the card warped to STAMP_CARD: from the nearest edge to beyond the stamp. */
 export function stampRegion(place: StampPlace): { x: number; y: number; width: number; height: number } {
-  const [x, y] = PLACES[place];
-  return { x: x - REACH, y: y - REACH, width: SIZE.width + 2 * REACH, height: SIZE.height + 2 * REACH };
+  const [px, py] = PLACES[place], x = place === 'left' ? 0 : px - REACH, y = place === 'top' ? 0 : py - REACH;
+  return { x, y, width: px + SIZE.width + REACH - x, height: (place === 'bottom' ? STAMP_CARD.height : py + SIZE.height + REACH) - y };
+}
+
+/** The part of the region in which the stamp is searched, without the way to the card's edge. */
+function searched(part: RGBImage, place: StampPlace): RGBImage {
+  const region = stampRegion(place), left = PLACES[place][0] - REACH - region.x, top = PLACES[place][1] - REACH - region.y;
+  const width = SIZE.width + 2 * REACH, height = SIZE.height + 2 * REACH, data = new Uint8Array(width * height * 3);
+  for (let y = 0; y < height; y++) { const from = ((y + top) * part.width + left) * 3; data.set(part.data.subarray(from, from + width * 3), y * width * 3); }
+  return { width, height, data };
+}
+
+/** Whether the yellow border beside the stamp has its usual width; if not, the card is cut off or framed wrongly. */
+function framed(part: RGBImage, place: StampPlace): boolean {
+  const lines = place === 'left' ? SIZE.height : SIZE.width;
+  const at = (depth: number) => {
+    const sum = [0, 0, 0];
+    for (let i = REACH; i < REACH + lines; i++) {
+      const [x, y] = place === 'left' ? [depth, i] : [i, place === 'top' ? depth : part.height - 1 - depth];
+      for (let c = 0; c < 3; c++) sum[c] += part.data[(y * part.width + x) * 3 + c] / lines;
+    }
+    return sum;
+  };
+  const border = [0, 0, 0];
+  for (let d = BORDER_FROM; d < BORDER_TO; d++) at(d).forEach((v, c) => { border[c] += v / (BORDER_TO - BORDER_FROM); });
+  const [red, green, blue] = border;
+  if (red < green || red - blue < 45 || green - blue < 25) return false;
+  for (let d = BORDER_TO; d <= BORDER_MAX; d++) if (at(d).some((v, c) => Math.abs(v - border[c]) > BORDER_CHANGE)) return true;
+  return false;
 }
 
 function gray({ data, width, height }: RGBImage): Gray {
@@ -98,11 +126,11 @@ function readable(part: RGBImage, luma: Gray): boolean {
     && inner[inner.length - 1] <= MAX_LIGHT && blown / luma.data.length <= MAX_GLARE;
 }
 
-/** Reads the stamp in the `stampRegion` of a card. A null edition stays open: glare, or a result in between. */
-export function stampReader(template: StampTemplate): (part: RGBImage) => { score: number; edition: '1st Edition' | 'Unlimited' | null } {
+/** Reads the stamp in the `stampRegion` of a card. A null edition stays open: glare, a wrong frame, or a result in between. */
+export function stampReader(template: StampTemplate): (part: RGBImage, place: StampPlace) => { score: number; edition: '1st Edition' | 'Unlimited' | null } {
   const forms = templateForms(template);
-  return (part) => {
-    const luma = gray(part), score = Math.max(...forms.map((t) => correlation(luma, t)));
-    return { score, edition: score >= FOUND ? '1st Edition' : score <= ABSENT && readable(part, luma) ? 'Unlimited' : null };
+  return (region, place) => {
+    const part = searched(region, place), luma = gray(part), score = Math.max(...forms.map((t) => correlation(luma, t)));
+    return { score, edition: score >= FOUND ? '1st Edition' : score <= ABSENT && readable(part, luma) && framed(region, place) ? 'Unlimited' : null };
   };
 }

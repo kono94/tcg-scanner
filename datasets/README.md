@@ -26,6 +26,10 @@ Data flows one way: `sources/` → proposals and review (`review/`) → `curated
 
 ## curated/ and staging/
 
+`curated/finish/`: Pokémon cards cut out of videos and phone captures with their finish (normal, holo, reverse holo), the
+set logo of later EX reverse holos, the channel they come from and the situation (binder page, toploader, in hand).
+Source and labeling: [docs/research/POKEMON_FINISH.md](../docs/research/POKEMON_FINISH.md).
+
 Written only by `scripts/curation/curate_datasets.py` from a reference manifest and a
 root-reviewed query manifest. `curated/recognition/` holds the gallery
 (`gallery/{game}/{language}/{card_id}/reference-*.{ext}`, 24,197 references), the

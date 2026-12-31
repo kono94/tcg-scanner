@@ -16,7 +16,7 @@ import type { BundleManifest } from './inference/protocol';
 import type { Quad } from './vision/image';
 import { SnapshotPriceService } from './prices/service';
 import { Catalog, type CatalogCard } from './recognition/catalog';
-import { applyPrinting, closeUpTarget, decideMatch, displayCard, dominantGame, userChoiceMatch } from './recognition/policy';
+import { applyPrinting, closeUpTarget, decideMatch, displayCard, dominantGame, lastingReading, userChoiceMatch } from './recognition/policy';
 import { summarizeValue } from './recognition/value';
 import { PageSession } from './session/page';
 import { visibleRegion } from './ui/geometry';
@@ -71,7 +71,7 @@ async function boot() {
     detect: (id, bitmap) => recognizer.detect(id, bitmap),
     extract: (id, quad, zone) => recognizer.extract(id, quad, zone),
     readPrinting: (zone, codes) => recognizer.readPrinting(zone, codes),
-    readStamp: (display, place) => recognizer.readStamp(display, place),
+    readMark: (display, mark) => recognizer.readMark(display, mark),
     release: (id) => recognizer.release(id, true),
     search: async (blob, scope) => recognizer.search(await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }), scope),
     fingerprint: (blob) => recognizer.fingerprint(blob),
@@ -1284,8 +1284,7 @@ export class App {
       updateSavedCard(c.pageKey, c.number, {
         identity: card.id, name: card.name, cardId: card.cardId, state: 'confirmed', languageAssumed: m.languageAssumed, checkedByUser: true,
         versions: m.plausible.map((v) => v.id), preferredId: m.preferred?.id ?? null, checkVariant: false, finish: undefined,
-        // The edition was read whatever the printing; the code belonged to the earlier match.
-        reading: sameArtwork && saved.reading?.edition ? { ...saved.reading, code: null } : undefined,
+        reading: sameArtwork ? lastingReading(saved.reading) : undefined,
         // A different card has no scan-time price history.
         value: sameArtwork ? saved.value : null,
       });

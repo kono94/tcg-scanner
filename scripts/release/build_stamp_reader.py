@@ -33,13 +33,13 @@ def locate(image, template):
     """Score, place and offset of the stamp in whichever place fits best."""
     found = []
     for place in stamp.PLACES:
-        _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(stamp.gray(stamp.window(image, place)), template, cv2.TM_CCOEFF_NORMED))
+        _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(stamp.gray(stamp.searched(stamp.window(image, place), place)), template, cv2.TM_CCOEFF_NORMED))
         found.append((score, place, at))
     return max(found)
 
 
 def patch(image, place, at):
-    p = stamp.gray(stamp.window(image, place))[at[1]:at[1] + stamp.SIZE[1], at[0]:at[0] + stamp.SIZE[0]]
+    p = stamp.gray(stamp.searched(stamp.window(image, place), place))[at[1]:at[1] + stamp.SIZE[1], at[0]:at[0] + stamp.SIZE[0]]
     return (p - p.mean()) / max(p.std(), 1e-3)
 
 
@@ -62,8 +62,10 @@ def parity(images, cards, forms, count=12):
         image, place = images[name], cards[name]
         if i % 3 == 1:
             image = cv2.GaussianBlur(image, (0, 0), 3)
-        if i % 3 == 2:  # the place right beside the stamp, shown at the stamp's own
-            image = np.roll(image, 80 if place != 'top' else -80, axis=1)
+        if i % 3 == 2:  # the stamp covered with what is right beside it
+            (x, y), (w, h), aside = stamp.PLACES[place], stamp.SIZE, 60 if place != 'top' else -60
+            image = image.copy()
+            image[y - 6:y + h + 6, x - 4:x + w + 6] = image[y - 6:y + h + 6, x - 4 + aside:x + w + 6 + aside]
         image = np.clip(image + rng.normal(0, 3, image.shape), 0, 255).astype(np.uint8)
         rows.append({'card': name, 'place': place, 'window': base64.b64encode(stamp.window(image, place).tobytes()).decode(),
                      'score': round(stamp.stamp_score(image, place, forms), 5), 'edition': stamp.read_stamp(image, place, forms)})

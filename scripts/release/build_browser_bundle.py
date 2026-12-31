@@ -16,7 +16,12 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'deploy/scanner/price-service')]
 import card_prices
+from training.recognition import foil_pattern, set_logo
 from training.recognition.backbone import sha256_file
+
+
+# Manifest field and file name of the readers that tell reverse holos.
+REVERSE_READERS = {'setLogo': 'set-logo', 'foilPattern': 'foil-pattern'}
 
 
 def family_key(identity: str, aliases: dict[str, str], pokemon_by_id: bool = False) -> str:
@@ -263,6 +268,8 @@ def main():
     # Where each card carries the 1st Edition stamp (scripts/release/build_stamp_reader.py).
     stamp_path = args.printing_reader / 'pokemon-stamp.json'
     stamp = json.loads(stamp_path.read_text()) if stamp_path.exists() else None
+    # What a card's reverse holo is told by (scripts/release/build_reverse_readers.py).
+    has_reader = {name: (args.printing_reader / f'{name}.json').exists() for name in REVERSE_READERS.values()}
     cards = []
     for k in keep:
         identity, ref = gallery['identities'][k], references[k]
@@ -271,6 +278,9 @@ def main():
         marks = {'reprint': reprints[card_id]} if game == 'pokemon' and card_id in reprints else {}
         if stamp and game == 'pokemon' and language == 'en' and card_id in stamp['cards']:
             marks['stamp'] = stamp['cards'][card_id]
+        told_by = None if game != 'pokemon' else 'set-logo' if set_logo.carries(card_id, meta.get('name') or '') else 'foil-pattern' if card_id.rsplit('-', 1)[0] in foil_pattern.SETS else None
+        if has_reader.get(told_by):
+            marks['reverse'] = told_by
         if game == 'pokemon' and language == 'en' and card_id in german:
             # German printing: same artwork (shares the English reference image), no own gallery row.
             cards.append({'id': f'pokemon:de:{card_id}', 'game': game, 'language': 'de', 'cardId': card_id,
@@ -348,6 +358,15 @@ def main():
         printing = {'path': 'reader.fp16.onnx', 'sha256': sha256_file(staging / 'reader.fp16.onnx'), 'source': info['source'], 'characters': info['characters']}
         if printing['sha256'] != info['sha256']['reader.fp16.onnx']:
             raise ValueError('printing reader differs from its reader.json')
+    reverse_models = {}
+    for field, name in REVERSE_READERS.items():
+        record = args.printing_reader / f'{name}.json'
+        if record.exists():
+            path = f'{name}.fp16.onnx'
+            shutil.copy2(args.printing_reader / path, staging / path)
+            reverse_models[field] = {'path': path, 'sha256': sha256_file(staging / path)}
+            if reverse_models[field]['sha256'] != json.loads(record.read_text())['sha256'][path]:
+                raise ValueError(f'{path} differs from its {record.name}')
     logos = {}
     if args.logos.exists():
         (staging / 'logos').mkdir()
@@ -374,6 +393,8 @@ def main():
         components['printing'] = printing['sha256']
     if stamp:
         components['stamp'] = sha256_file(stamp_path)
+    for field, variant in reverse_models.items():
+        components[field] = variant['sha256']
     if logos:
         components['logos'] = hashlib.sha256(json.dumps(logos, sort_keys=True).encode()).hexdigest()
     components['catalog'] = sha256_file(staging / 'catalog.json')
@@ -397,6 +418,7 @@ def main():
         **({'logos': logos} if logos else {}),
         **({'printing': printing} if printing else {}),
         **({'stamp': {k: stamp[k] for k in ('contract', 'width', 'height', 'template')}} if stamp else {}),
+        **reverse_models,
         **({'enrolled': enrolled_info} if enrolled_info else {}),
         **({'backs': backs} if backs else {}),
         'catalog': 'catalog.json', 'prices': 'prices.json', 'prices_date': prices['snapshot_date'],

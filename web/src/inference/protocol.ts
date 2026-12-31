@@ -2,7 +2,8 @@
 // Every job carries its capture ID (and instance revision) so obsolete results can be dropped.
 import type { Hit } from '../recognition/gallery';
 import type { PrintingReading } from '../recognition/printing';
-import type { StampPlace, StampTemplate } from '../recognition/stamp';
+import type { CardMark } from '../recognition/policy';
+import type { StampTemplate } from '../recognition/stamp';
 import type { Quad } from '../vision/image';
 import type { OrientedBox } from '../vision/quad';
 
@@ -27,6 +28,10 @@ export interface BundleManifest {
   printing?: ModelVariant & { characters: string[] };
   /** 1st Edition stamp of old Pokémon cards. Absent: their edition stays open. */
   stamp?: StampTemplate;
+  /** Finds the set logo on reverse holos of the later EX sets; loaded on first use. Absent: their finish stays open. */
+  setLogo?: ModelVariant;
+  /** Finds the foil pattern of Legendary Collection reverse holos; loaded on first use. Absent: their finish stays open. */
+  foilPattern?: ModelVariant;
   /** Games with gallery rows in this bundle. */
   games?: string[];
   /** Official logo per game for the game picker; `monochromeDark`: black artwork, inverted on dark backgrounds. */
@@ -54,14 +59,16 @@ export type ToWorker =
   | { type: 'extract'; requestId: number; captureId: number; quad: Quad; display: { width: number; height: number }; thumb: { width: number; height: number }; zone: boolean }
   /** Read set code and edition among these catalog codes: from the held capture, a stored zone or a photo of one card. */
   | { type: 'read-printing'; requestId: number; source: { captureId: number; quad: Quad } | { zone: ImageBitmap } | { photo: ImageBitmap }; codes: string[] }
-  /** Look for the 1st Edition stamp: in the held capture or on a stored display crop. Answered by `printing-read`. */
-  | { type: 'read-stamp'; requestId: number; source: { captureId: number; quad: Quad } | { card: ImageBitmap }; place: StampPlace }
+  /** Look for a printed mark: in the held capture or on a stored display crop. Answered by `printing-read`. */
+  | { type: 'read-mark'; requestId: number; source: { captureId: number; quad: Quad } | { card: ImageBitmap }; mark: CardMark }
   /** Dev only: the held capture as JPEG (training uploads). */
   | { type: 'encode-capture'; requestId: number; captureId: number; quality: number };
 
 export interface Quality {
   /** Short side of the card in capture pixels. */
   shortSide: number;
+  /** The card reaches the edge of the image: part of it may be missing and the frame is not reliable. */
+  cut?: boolean;
   /** Fraction of near-saturated pixels in the rectified crop (glare heuristic, uncalibrated). */
   glare: number;
 }

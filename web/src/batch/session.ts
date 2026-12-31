@@ -6,9 +6,8 @@
 // are picked up again on the next boot. Nothing capture-sized is kept between pages.
 import type { Catalog } from '../recognition/catalog';
 import type { Hit } from '../recognition/gallery';
-import { applyPrinting, decideMatch, printingCodes, stampPlace, type MatchThresholds } from '../recognition/policy';
+import { applyPrinting, cardMarks, decideMatch, printingCodes, readMarks, type CardMark, type MatchThresholds } from '../recognition/policy';
 import type { PrintingReading } from '../recognition/printing';
-import type { StampPlace } from '../recognition/stamp';
 import { summarizeValue, type ValueSettings } from '../recognition/value';
 import type { PriceService } from '../prices/service';
 import type { Quality } from '../inference/protocol';
@@ -45,7 +44,7 @@ export interface BatchBackend {
   /** Set code and edition from a stored zone, among these catalog codes. */
   readPrinting?(zone: Blob, codes: string[]): Promise<PrintingReading | null>;
   /** 1st Edition stamp on a stored display crop. */
-  readStamp?(display: Blob, place: StampPlace): Promise<PrintingReading | null>;
+  readMark?(display: Blob, mark: CardMark): Promise<PrintingReading | null>;
   /** Free the capture (and the worker's capture-sized buffer). */
   release(captureId: number): void;
   /** Embed + search a stored canonical crop within these games' gallery rows (null: all). */
@@ -436,8 +435,8 @@ export class BatchSession {
       clearTimeout(timer);
     }
     let decision = decideMatch(hits, this.options.catalog, { preferredLanguage: this.options.preferredLanguage(), languageFromSetting: true, thresholds: this.options.thresholds });
-    const codes = crops.zone ? printingCodes(hits, this.options.catalog) : [], place = crops.display ? stampPlace(decision, this.options.catalog) : null;
-    const read = codes.length ? this.backend.readPrinting?.(crops.zone!, codes) : place ? this.backend.readStamp?.(crops.display!, place) : undefined;
+    const codes = crops.zone ? printingCodes(hits, this.options.catalog) : [], marks = crops.display && this.backend.readMark && !card.quality?.cut ? cardMarks(decision, this.options.catalog) : [];
+    const read = codes.length ? this.backend.readPrinting?.(crops.zone!, codes) : marks.length ? readMarks(marks, (mark) => this.backend.readMark!(crops.display!, mark)) : undefined;
     if (read) {
       // Bounded and optional: without a reading the printing stays open.
       let readTimer: ReturnType<typeof setTimeout> | undefined;

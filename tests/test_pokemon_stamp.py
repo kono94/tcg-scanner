@@ -18,8 +18,9 @@ class PokemonStampTest(unittest.TestCase):
         self.template = np.frombuffer(base64.b64decode(data['template']), np.uint8).reshape(data['height'], data['width'])
         self.forms = stamp.templates(self.template.astype(np.float32))
 
-    def card(self, place=None, light=120, shift=(0, 0)):
-        image = np.full((stamp.CARD[1], stamp.CARD[0], 3), light, np.uint8)
+    def card(self, place=None, light=120, shift=(0, 0), border=20):
+        image = np.full((stamp.CARD[1], stamp.CARD[0], 3), (235, 200, 60), np.uint8)
+        image[border:-border, border:-border] = light
         if place:
             x, y = stamp.PLACES[place][0] + shift[0], stamp.PLACES[place][1] + shift[1]
             image[y:y + stamp.SIZE[1], x:x + stamp.SIZE[0]] = (self.template * (light / 255))[..., None].astype(np.uint8)
@@ -36,6 +37,12 @@ class PokemonStampTest(unittest.TestCase):
         glare = self.card()
         glare[440:490, 20:60] = 255
         self.assertIsNone(stamp.read_stamp(glare, 'left', self.forms))
+
+    def test_a_cut_off_or_wrongly_framed_card_stays_open(self):
+        for place in stamp.PLACES:
+            self.assertEqual(stamp.read_stamp(self.card(), place, self.forms), 'Unlimited')
+            self.assertIsNone(stamp.read_stamp(self.card(border=60), place, self.forms))
+            self.assertIsNone(stamp.read_stamp(np.full_like(self.card(), 120), place, self.forms))
 
     def test_only_sets_with_a_first_edition_are_read(self):
         self.assertEqual({c.rsplit('-', 1)[0] for c in self.cards}, set(stamp.SETS))

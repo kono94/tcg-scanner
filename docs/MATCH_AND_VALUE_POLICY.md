@@ -52,7 +52,7 @@ flowchart TD
   match -->|yes| versions
   pick --> versions
   subgraph versions[Possible versions]
-    pokemon["Pokémon: picture gives card and set. The 1st Edition stamp is read. Open: finish, unreadable stamp, same-artwork sets"]
+    pokemon["Pokémon: picture gives card and set. The 1st Edition stamp and the reverse holos of later EX sets and Legendary Collection are read. Open: finish of other sets, unreadable marks, same-artwork sets"]
     yugioh["Yu-Gi-Oh!: picture gives the artwork. Set code, language and edition are read. Open: unreadable parts, several rarities of one code"]
     onepiece["One Piece: picture gives number and art version. Open: foil of a few cards"]
   end
@@ -75,6 +75,9 @@ Every match has two values (`summarizeValue` in `web/src/recognition/value.ts`):
 - **Likely:** the version the evidence supports. With the printing open it is the cheapest one, with only
   the finish open the quote's default finish; both are marked as assumed.
 - **Potential:** the most expensive version not ruled out, shown as "Up to €80 if 1st Edition".
+
+The opposite is shown too: a valuable price that assumes a finish says "Only €12 if Reverse holo" while a far
+cheaper one is still open (`drop`, same limits as the check cue).
 
 A version is ruled out only by the user's choice or by a reliable reading. Something unreadable stays possible,
 so a valuable version is never dropped silently. The review shows the cards with the highest potential first.
