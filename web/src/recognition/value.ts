@@ -25,6 +25,10 @@ export interface Quote {
   basis: string;
   asOf: string;
   source: string;
+  /** The shops disagree and it is open which price belongs to this card: it is worth `amount` to `high`. */
+  high?: number;
+  /** The shop product could not be confirmed and there is no second price to compare. */
+  unverified?: boolean;
   /** Average of the last 7 days, where the market publishes one. */
   avg7?: number;
   /** Set when this market had no own price for the version. */
@@ -99,7 +103,7 @@ export function quoteInFinish(quote: Quote | null, finish: string | null | undef
   const { finishes, ...own } = quote;
   if (quote.finish === finish) return own;
   const other = finishes?.find((f) => f.finish === finish);
-  return other ? { ...own, amount: other.amount, finish, avg7: undefined, converted: other.converted } : null;
+  return other ? { ...own, amount: other.amount, finish, avg7: undefined, high: undefined, converted: other.converted } : null;
 }
 
 /** What was read on the card that rules finishes out. */
@@ -223,9 +227,15 @@ export function formatMoney(amount: number, currency: string, estimated = false)
   return (estimated ? '≈' : '') + symbol + amount.toFixed(digits);
 }
 
-/** The preferred estimate, marked with ≈ when converted from the other currency. */
-export function formatQuote(q: Quote): string {
-  return formatMoney(q.amount, q.currency, !!q.converted);
+/** The preferred estimate, marked with ≈ when converted from the other currency; a range when the shops disagree. */
+export function formatQuote(q: Pick<Quote, 'amount' | 'currency' | 'high'> & { converted?: unknown }): string {
+  const amount = formatMoney(q.amount, q.currency, !!q.converted);
+  return q.high ? `${amount}–${formatMoney(q.high, q.currency)}` : amount;
+}
+
+/** Why a price is open although the card is known; null when it is not. */
+export function doubtText(q: { high?: number; unverified?: boolean }): string | null {
+  return q.high ? 'The shops disagree on this card. Its price lies in this range.' : q.unverified ? 'Not confirmed that this price belongs to exactly this card.' : null;
 }
 
 export function formatRange(v: ValueSummary): string {

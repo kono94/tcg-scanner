@@ -10,7 +10,7 @@ import { Catalog, gameName, isArtwork, languageName, versionsOf, type CatalogCar
 import type { Hit } from '../recognition/gallery';
 import { candidates, displayCard, dominantGame, type Candidate, type MatchResult } from '../recognition/policy';
 import type { Holding, PriceSeries, ValueSeries } from '../prices/history';
-import { evidenceFor, finishName, finishRead, formatMoney, formatQuote, formatRange, type ValueSummary, type VersionPrice } from '../recognition/value';
+import { doubtText, evidenceFor, finishName, finishRead, formatMoney, formatQuote, formatRange, type ValueSummary, type VersionPrice } from '../recognition/value';
 import { priceHistoryBlock, trendText, valueHistoryBlock } from './price-chart';
 import { pageCounts, type AttentionReason, type CardInstance, type PageState } from '../session/page';
 import type { Quad } from '../vision/image';
@@ -1496,12 +1496,12 @@ export class View {
     info.append(el('div', 'cn2', c.name ?? savedLabel(c)), k);
     row.append(info);
     const v = savedValue(c);
-    const cv = el('div', 'cv', !v ? (c.identity ? 'unknown' : '—') : v.preferred !== null ? formatMoney(v.preferred, v.currency, v.converted) + (v.cue ? ' *' : '')
+    const cv = el('div', 'cv', !v ? (c.identity ? 'unknown' : '—') : v.preferred !== null ? formatQuote({ amount: v.preferred, currency: v.currency, high: v.upTo, converted: v.converted }) + (v.cue ? ' *' : '')
       : v.cheapest != null ? `from ${formatMoney(v.cheapest, v.currency)}` : 'unknown');
     if (v?.potential) cv.append(el('div', 'k', `up to ${formatMoney(v.potential.amount, v.currency, v.potential.converted)}`));
     // Scan-time value as history, in today's currency (exchange rate of the snapshot).
     const then = v && c.current ? scanAmountIn(c.value, v.currency, s.collection.usdToEur) : null;
-    if (then !== null && v?.preferred != null && Math.abs(then - v.preferred) >= 0.01) {
+    if (then !== null && v?.preferred != null && !v.upTo && Math.abs(then - v.preferred) >= 0.01) {
       const d = v.preferred - then;
       cv.append(el('div', 'k', `${d > 0 ? '+' : '−'}${formatMoney(Math.abs(d), v.currency)} since scan`));
     }
@@ -1553,7 +1553,9 @@ export class View {
       if (read) wrap.append(el('div', 'k', read));
       const v = savedValue(saved);
       if (v?.preferred != null) {
-        wrap.append(el('div', 'big', formatMoney(v.preferred, v.currency, v.converted)));
+        wrap.append(el('div', 'big', formatQuote({ amount: v.preferred, currency: v.currency, high: v.upTo, converted: v.converted })));
+        const doubt = doubtText({ high: v.upTo, unverified: v.unverified });
+        if (doubt) wrap.append(el('div', 'potential', doubt));
         const trend = trendText(v.preferred, v.avg7, v.currency);
         if (trend) wrap.append(el('div', 'k', trend));
         const basis = priceBasisText(saved.reading, v.finishes ?? [], { currency: v.currency, converted: !!v.converted });
@@ -1804,6 +1806,8 @@ export class View {
     const pref = m.preferred;
     const block = el('div', 'val');
     block.append(el('div', 'big', v.preferred ? formatQuote(v.preferred) : v.likely ? `from ${formatMoney(v.likely.amount, v.currency!, v.likely.converted)}` : 'Value unknown'));
+    const doubt = v.preferred && doubtText(v.preferred);
+    if (doubt) block.append(el('div', 'potential', doubt));
     if (v.potential) block.append(el('div', 'potential', potentialText(v.potential, v.currency!, catalog, pref?.id)));
     if (v.drop) block.append(el('div', 'potential', dropText(v.drop, v.currency!)));
     const read = readingText(m.reading);
@@ -2168,8 +2172,8 @@ export class View {
       if (!v || v.status === 'unknown') { unpriced++; continue; }
       currency = v.currency ?? currency;
       const m = i.decision as MatchResult;
-      if (!v.cue && !v.rangeIncomplete && !languageMatters(m.languageAssumed, v) && v.preferred) { confirmed += v.preferred.amount; confirmedN++; }
-      else { provN++; if (v.high === null) provOpen = true; else provHigh += Math.max(v.high, v.potential?.amount ?? 0); if (!v.preferred && !v.likely) unpriced++; }
+      if (!v.cue && !v.rangeIncomplete && !languageMatters(m.languageAssumed, v) && v.preferred && !v.preferred.high) { confirmed += v.preferred.amount; confirmedN++; }
+      else { provN++; if (v.high === null) provOpen = true; else provHigh += Math.max(v.high, v.potential?.amount ?? 0, v.preferred?.high ?? 0); if (!v.preferred && !v.likely) unpriced++; }
     }
     const tot = el('div', 'tot');
     const cell = (label: string, value: string) => { const d = el('div'); d.append(el('div', 'k', label), el('div', 'tv', value)); return d; };

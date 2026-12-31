@@ -82,12 +82,16 @@ def parse_cards(html: str, series: dict, source_url: str) -> list[dict]:
         if card_id in seen:
             continue
         seen.add(card_id)
+        release = block.select_one(".getInfo")
+        for part in release.select("h3, .getInfoBtnCol") if release else ():
+            part.decompose()
         m = re.match(r"([A-Z]+\d*)-", card_id)
         records.append({
             "catalog_identity": f"onepiece:en:{card_id}", "language": "en",
             "card_id": card_id, "set_id": m.group(1) if m else None,
             "name": name, "series_value": series["series_value"],
             "series_label": series["series_label"], "source_catalog_url": source_url,
+            "release": re.sub(r"\s+", " ", release.get_text(" ", strip=True)) if release else "",
             "source_image_url": image_url, "status": "discovered",
         })
     return records

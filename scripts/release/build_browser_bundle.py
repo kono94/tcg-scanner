@@ -146,9 +146,10 @@ def load_enrolled(path: Path, encoder_sha256: str, dimension: int):
     return rows, list(meta['identities']), cards, info
 
 
-def build_price_map(cards: list[dict], products: dict[str, dict[str, int]]) -> dict:
+def build_price_map(cards: list[dict], products: dict[str, dict[str, int]], unsure: list[str] = ()) -> dict:
     """Catalog identity -> product id per price source, read by the weekly price service."""
     result = {source: {} for source in card_prices.SOURCES}
+    doubted, open_links = set(unsure), []
     for card in cards:
         identity, game = card['id'], card['game']
         if game == 'yugioh':
@@ -160,12 +161,14 @@ def build_price_map(cards: list[dict], products: dict[str, dict[str, int]]) -> d
             continue
         # Cardmarket lists one product for all languages: German Pokemon use the English card's.
         english = f"pokemon:en:{card['cardId']}" if game == 'pokemon' and card['language'] == 'de' else identity
+        if english in doubted:
+            open_links.append(identity)
         for source, key in ((f'cardmarket-{game}', english), (f'tcgplayer-{game}', identity)):
             if key in products.get(source, {}):
                 result[source][identity] = products[source][key]
     # Not a source of its own: names further prints of these cards (card_prices.shadowless_finishes).
     result['tcgplayer-pokemon-shadowless'] = products.get('tcgplayer-pokemon-shadowless', {})
-    return {'schema_version': 1, 'products': result}
+    return {'schema_version': 1, 'products': result, 'unsure': open_links}
 
 
 def convert_detector_fp16(src: Path, dst: Path, evaluated: Path, fixtures: Path) -> None:
@@ -384,7 +387,8 @@ def main():
     (staging / 'catalog.json').write_text(json.dumps({'schema_version': 2, 'languages': sorted(languages),
                                                       'gallery_identities': gallery_ids, 'cards': cards}, separators=(',', ':')))
     # Fallback prices for a server without the price service, and the map that service reads.
-    price_map = build_price_map(cards, json.loads((prices_path / 'product-ids.json').read_text())['products'])
+    links = json.loads((prices_path / 'product-ids.json').read_text())
+    price_map = build_price_map(cards, links['products'], links.get('unsure', ()))
     (staging / 'price-map.json').write_text(json.dumps(price_map, separators=(',', ':')))
     prices = card_prices.compose(price_map, card_prices.load_sources(prices_path / 'sources'))
     (staging / 'prices.json').write_text(json.dumps(prices, separators=(',', ':')))

@@ -98,7 +98,7 @@ the same artwork under another number and cannot be told apart by the image alon
 .env/bin/python scripts/release/update_prices.py
 ```
 
-Looks up the product ids of the new cards and refreshes all price sources in
+Looks up and checks the product ids of the new cards (`--links-only` repeats just the check) and refreshes all price sources in
 `datasets/prices/`. Takes about 4 minutes. Run it after step 4, because it reads the identities from the browser
 export. Cardmarket ids of a new One Piece set can appear weeks after TCGplayer's; a later run
 adds them. A Pokémon card with a Cardmarket id is not looked up again, so a TCGplayer id that

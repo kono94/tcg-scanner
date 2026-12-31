@@ -260,6 +260,7 @@ def compose(price_map: dict, sources: dict[str, dict]) -> dict:
                 target[identity] = {'amount': round(quote['amount'] * factor, 2), 'basis': quote['basis'],
                                     'converted': {'from': origin, 'rate': round(factor, 5), 'date': fx['date'],
                                                   'source': 'ECB reference rate via frankfurter.dev'}}
+    add_ranges(markets, set(price_map.get('unsure', ())), rate)
     add_finishes(markets, price_map, sources, rate)
     dates = [sources[name]['date'] for name in SOURCES if sources.get(name)]
     return {
@@ -268,6 +269,48 @@ def compose(price_map: dict, sources: dict[str, dict]) -> dict:
         'condition': 'not modelled (market aggregate)',
         'markets': markets,
     }
+
+
+# The markets contradict each other on one card when they differ this many times over and it is worth some euros.
+CONTRADICTION, WORTH_A_RANGE = 10, 5
+SAME_PRICE = 1.5
+
+
+def add_ranges(markets: dict, unsure: set[str], rate: float) -> None:
+    """Give a card both markets' prices, `amount` to `high`, where one of them may belong to another product.
+
+    That is a card whose product link is `unsure`, or one the markets contradict each other on. A far lower
+    American price does not question Cardmarket's: for rare cards it can stem from a single odd sale.
+    An unsure card without a second price to compare is marked `unverified`. A German card follows the
+    English one, whose product it uses.
+    """
+    usd, eur = markets['USD']['quotes'], markets['EUR']['quotes']
+    for identity in usd.keys() & eur.keys():
+        us, eu = usd[identity], eur[identity]
+        if not identity.startswith(('pokemon:en:', 'onepiece:')):
+            continue
+        if 'converted' in us or 'converted' in eu:
+            if identity in unsure and 'converted' in us:
+                us['unverified'] = eu['unverified'] = True
+            continue
+        low, high = sorted((us['amount'] * rate, eu['amount']))
+        contradicting = high >= WORTH_A_RANGE and high > low * CONTRADICTION
+        if high <= low * SAME_PRICE or not (identity in unsure or contradicting):
+            continue
+        for quote, factor in ((us, 1 / rate), (eu, 1)):
+            if quote is eu and identity not in unsure and eu['amount'] == high:
+                continue
+            quote['amount'], quote['high'] = round(low * factor, 2), round(high * factor, 2)
+            quote.pop('avg7', None)
+    for identity in [i for i in eur if i.startswith('pokemon:de:')]:
+        english = identity.replace(':de:', ':en:', 1)
+        for quotes, factor in ((eur, 1), (usd, 1 / rate)):
+            for mark in ('high', 'unverified'):
+                if mark in eur.get(english, {}) and 'converted' not in eur[identity]:
+                    quotes[identity][mark] = round(eur[english][mark] * factor, 2) if mark == 'high' else True
+            if 'high' in quotes[identity]:
+                quotes[identity]['amount'] = round(eur[english]['amount'] * factor, 2)
+                quotes[identity].pop('avg7', None)
 
 
 def shadowless_finishes(price_map: dict, source: dict | None) -> dict[str, dict[str, int]]:

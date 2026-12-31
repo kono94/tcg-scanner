@@ -3,7 +3,7 @@ import { Catalog, type CatalogCard } from '../src/recognition/catalog';
 import { applyPrinting, cardMarks, decideMatch, lastingReading, readMarks, userChoiceMatch } from '../src/recognition/policy';
 import { reverseFromPattern } from '../src/recognition/foil-pattern';
 import { logoTensor, LOGO_INPUT, LOGO_REGION, reverseFromLogo } from '../src/recognition/set-logo';
-import { evidenceFor, finishRead, quoteForCard, summarizeValue, type Quote } from '../src/recognition/value';
+import { evidenceFor, finishRead, quoteForCard, summarizeValue, type Quote, doubtText, formatQuote, quoteInFinish } from '../src/recognition/value';
 
 const card = (cardId: string, more: Partial<CatalogCard> = {}): CatalogCard =>
   ({ id: `pokemon:en:${cardId}`, game: 'pokemon', language: 'en', cardId, name: cardId, family: `pokemon:${cardId}`, finish: 'unknown', printing: 'unknown', ...more });
@@ -115,4 +115,15 @@ it('shrinks the logo corner to the model input', () => {
   const tensor = logoTensor({ width, height, data });
   expect(tensor).toHaveLength(LOGO_INPUT.width * LOGO_INPUT.height * 3);
   expect([...tensor.slice(0, 3)]).toEqual([10, 120, 240]);
+});
+
+describe('a price the shops disagree on', () => {
+  it('is shown as a range with its reason, and a chosen other finish has its own price', () => {
+    const q: Quote = { amount: 0.4, high: 113, currency: 'EUR', basis: '', asOf: '', source: '', finish: 'Normal', finishes: [{ finish: 'Reverse Holofoil', amount: 17 }] };
+    expect(formatQuote(q)).toBe('€0.40–€113');
+    expect(doubtText(q)).toContain('disagree');
+    expect(formatQuote(quoteInFinish(q, 'Reverse Holofoil')!)).toBe('€17');
+    expect(doubtText({ unverified: true })).toContain('Not confirmed');
+    expect(doubtText({})).toBeNull();
+  });
 });

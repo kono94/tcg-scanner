@@ -19,6 +19,10 @@ export interface SavedValue {
   cue: boolean;
   /** The preferred price is converted from the other currency. */
   converted?: boolean;
+  /** Upper end of `preferred` while the shops disagree on the card. */
+  upTo?: number;
+  /** The shop product of `preferred` could not be confirmed. */
+  unverified?: boolean;
   /** 7-day average of the preferred version (current values only). */
   avg7?: number;
   /** Cheapest priced version while the version is open (`preferred` is null then). */
@@ -317,7 +321,7 @@ export function matchFields(m: MatchResult | null, v: ValueSummary | null, catal
     identity: card?.id ?? null, name: card?.name ?? null, cardId: card?.cardId ?? null, languageAssumed: m?.languageAssumed ?? false,
     versions: m?.plausible.map((c) => c.id), preferredId: m ? m.preferred?.id ?? null : undefined, finish: m?.finish, reading: m?.reading, checkVariant: v?.cue?.kind === 'check-variant',
     value: m && v && v.currency ? { currency: v.currency, preferred: v.preferred?.amount ?? null, low: v.low, high: v.high,
-      cue: !!v.cue || v.rangeIncomplete, converted: !!v.preferred?.converted, cheapest: v.preferred ? null : v.likely?.amount ?? null,
+      cue: !!v.cue || v.rangeIncomplete, converted: !!v.preferred?.converted, cheapest: v.preferred ? null : v.likely?.amount ?? null, upTo: v.preferred?.high, unverified: v.preferred?.unverified,
       potential: v.potential, potentialMatters: v.cue?.kind === 'check-variant' } : null,
   };
 }
@@ -330,7 +334,7 @@ export function savedNeedsUser(c: SavedCard): boolean {
 /** What a saved card could be worth: its potential price, else its value; -1 when unknown. */
 export function potentialAmount(c: SavedCard): number {
   const v = savedValue(c);
-  return v?.potential?.amount ?? v?.preferred ?? v?.high ?? v?.low ?? -1;
+  return Math.max(v?.potential?.amount ?? v?.preferred ?? v?.high ?? v?.low ?? -1, v?.upTo ?? -1);
 }
 
 /** Cards that need the user, those with the most at stake first. */
@@ -429,6 +433,8 @@ export async function withCurrentPrices(pages: SavedPage[], prices: PriceService
         cue: (c.checkVariant ?? (c.versions ? false : !!c.value?.cue)) || !complete || potentialMatters,
         converted: !!preferred?.converted,
         avg7: preferred?.avg7,
+        upTo: preferred?.high,
+        unverified: preferred?.unverified,
         cheapest: preferred ? null : cheapest,
         potential, potentialMatters, drop: preferred && materialDrop(pricedId(c)!, preferred),
         finishes: listed?.finishes?.length ? versionPrices('', listed).flatMap((v) => v.finish ?? []) : [],
@@ -469,7 +475,7 @@ export function savedValue(c: SavedCard): SavedValue | null {
 /** The amount a card adds to the confirmed value; null while its version or price is open. */
 function confirmedAmount(c: SavedCard): number | null {
   const v = c.identity ? savedValue(c) : null;
-  return v && !v.cue && !languageMatters(c.languageAssumed, v) ? v.preferred : null;
+  return v && !v.cue && !v.upTo && !languageMatters(c.languageAssumed, v) ? v.preferred : null;
 }
 
 /** The cards behind the confirmed value of `totals`, one entry per physical card. */
@@ -497,7 +503,7 @@ export function totals(pages: readonly SavedPage[]): Totals {
       const amount = confirmedAmount(c);
       if (amount !== null) t.confirmed += amount;
       else if (v.high === null) t.provisionalOpen = true;
-      else t.provisionalHigh += Math.max(v.high, v.potential?.amount ?? 0);
+      else t.provisionalHigh += Math.max(v.high, v.potential?.amount ?? 0, v.upTo ?? 0);
     }
   }
   return t;

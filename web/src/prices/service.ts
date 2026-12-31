@@ -13,7 +13,7 @@ export interface PriceService {
 }
 
 type QuoteTable = Record<string, {
-  amount: number; basis: string; avg7?: number; converted?: Conversion;
+  amount: number; basis: string; avg7?: number; converted?: Conversion; high?: number; unverified?: boolean;
   /** Finish or edition of `amount`, and the other ones the card is sold in (only when there are several). */
   finish?: string; finishes?: Record<string, { amount: number; converted?: boolean }>;
 }>;
@@ -129,6 +129,7 @@ export class SnapshotPriceService implements PriceService {
       const asOf = (!q.converted && t.as_of?.[q.basis.split(':')[0]]) || file.snapshot_date;
       const finishes = Object.entries(q.finishes ?? {}).map(([finish, f]) => ({ finish, amount: f.amount, ...(f.converted ? { converted: rate } : {}) }));
       return [id, { amount: q.amount, currency: t.currency, basis: q.basis, asOf, source: t.source, avg7: q.avg7, converted: q.converted,
+        ...(q.high ? { high: q.high } : {}), ...(q.unverified ? { unverified: true } : {}),
         ...(finishes.length ? { finish: q.finish, finishes } : {}) }];
     }));
   }

@@ -235,3 +235,29 @@ price); the card's printings (set code × rarity) are catalog-only entries in th
 Report artwork-family recognition separately from exact language/printing
 resolution, fallback usage, price coverage and review-cue precision/coverage.
 Preference-assisted presentation does not improve measured exact-ID accuracy.
+
+## Which shop product a card is
+
+The product id decides the price, so ids from card databases are checked, never copied. Until 2026-12-31 they were copied from TCGdex
+(Pokémon) and dotgg (One Piece); about 1,000 Pokémon cards had the price of another card with the same name.
+
+- **Pokémon** (`scripts/release/pokemon_products.py`): the Cardmarket product has the card's name and attacks, and its id lies between the
+  products of the neighbouring card numbers, because ids rise with the number inside a set. Promo sets do not follow this order.
+- **One Piece** (`scripts/release/onepiece_products.py`): the release in Bandai's card list belongs to one Cardmarket set; versions of a code
+  pair up in order. A pack's set is accepted when every card in it fits the American price.
+- **Yu-Gi-Oh!**: matched by set contents (`match_yugioh_cardmarket`); a product claimed by two printings is dropped.
+- Pokémon cards still open take the product of `reported-links.json`; if it reports nothing, the listed product holds unless the markets
+  contradict each other.
+- One product never serves two cards. American prices can cast doubt on a product, they do not pick a Pokémon product.
+- `datasets/prices/product-ids.json` keeps the databases' ids in `listed`, the checked ones in `products` and the open ones in `unsure`.
+  `manual-links.json` (identity -> product) holds the ones a person looked up; they win.
+
+A card in `unsure` shows the range of both markets and does not count as confirmed value; without a second price it is marked as not
+confirmed. The range also appears when the American price is more than 10 times higher. A far lower one does not question a confirmed
+Cardmarket product: rare cards can have an American "market price" from a single odd sale (Scizor ex: $0.53, cheapest offer $250).
+
+Evidence (2026-12-31): 1,079 corrections were published by others (TCGdex issue 2517, products from CardTrader). Matched without them, 884 of
+these cards got a certain product here and 882 of them the same one. The user then looked up 25 valuable open cards: 13 of them are in the
+published list, all with the same product, and for 7 more Pokémon cards it rightly reports no mistake. Since then the list
+(`datasets/prices/reported-links.json`) settles cards that are open after matching and overrules the match, so it is no longer an independent
+test. Open are 51 Pokémon and 241 One Piece cards.

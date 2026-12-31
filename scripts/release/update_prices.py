@@ -17,6 +17,7 @@ TCGdex responses are cached under runs/prices/cache, so an interrupted run resum
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 import json
@@ -25,10 +26,14 @@ import re
 import sys
 import time
 from urllib.error import HTTPError
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'deploy/scanner/price-service'))
 import card_prices  # noqa: E402
+sys.path.insert(0, str(ROOT))
+from scripts.release.onepiece_products import card_code, match_onepiece_cardmarket, version  # noqa: E402
+from scripts.release.pokemon_products import ambiguous, match_pokemon_cardmarket, settle_with_reports  # noqa: E402
 
 DOTGG = 'https://api.dotgg.gg/cgfw/getcards?game=onepiece&mode=indexed'
 TCGDEX = 'https://api.tcgdex.net/v2'
@@ -189,12 +194,88 @@ def yugioh_cardmarket(printings: list[dict], tcgplayer: dict[str, int], sources:
                                    {p: v[0] for p, v in values['cardmarket-yugioh'].items()})
 
 
+def pokemon_moves(cards: set[str], path: Path, workers: int) -> dict[str, list[str]]:
+    """Attack and ability names of these cards; cards not in the file yet are looked up at TCGdex."""
+    known = json.loads(path.read_text()) if path.exists() else {}
+
+    def fetch(card: str) -> list[str]:
+        record = card_prices.get_json(f'{TCGDEX}/en/cards/{quote(card)}')
+        return [x['name'] for kind in ('attacks', 'abilities') for x in record.get(kind) or [] if x.get('name')]
+    missing = sorted(cards - known.keys())
+    with ThreadPoolExecutor(workers) as pool:
+        known.update(zip(missing, pool.map(fetch, missing)))
+    if missing:
+        card_prices.write_json(path, dict(sorted(known.items())))
+    return known
+
+
+def save_releases(manifest: Path, path: Path) -> None:
+    """Add the releases of the last One Piece sync ('Tournament Pack 2025 Vol. 3') to the ones known."""
+    known = json.loads(path.read_text()) if path.exists() else {}
+    known.update({c['card_id']: c['release'] for c in json.loads(manifest.read_text())['cards'] if c.get('release')})
+    card_prices.write_json(path, dict(sorted(known.items())))
+
+
+def check_links(ids: dict, output: Path, names: dict[str, str], workers: int) -> dict:
+    """Replace the listed Cardmarket products of Pokemon and One Piece cards by checked ones.
+
+    `listed` keeps what TCGdex and dotgg name, so the check starts from the same input every time; `unsure`
+    lists the cards whose product stays open, `manual-links.json` the ones a person looked up. The app shows those with the range of both markets.
+    """
+    products = ids['products']
+    listed = ids.setdefault('listed', {})
+    values = {n: card_prices.read_json(output / f'sources/{n}.json')['values'] for n in card_prices.FETCHERS if n != 'ygoprodeck'}
+    rate = values['fx']['USD_EUR']
+    unsure: list[str] = []
+    looked_up = json.loads(path.read_text()) if (path := output / 'manual-links.json').exists() else {}
+    twice = Counter(products['cardmarket-yugioh'].values())  # two prints of one contents: which one is open
+    products['cardmarket-yugioh'] = {i: p for i, p in products['cardmarket-yugioh'].items() if twice[p] == 1}
+    for game, category in (('pokemon', 6), ('onepiece', 18)):
+        source, prefix = f'cardmarket-{game}', f'{game}:en:'
+        listed.setdefault(source, dict(products[source]))
+        given = {i.removeprefix(prefix): p for i, p in listed[source].items() if i.startswith(prefix)}
+        american = {i.removeprefix(prefix): p for i, p in products[f'tcgplayer-{game}'].items() if i.startswith(prefix)}
+        if game == 'onepiece':  # several versions with one American product: it is the first one's
+            owner: dict[int, str] = {}
+            for card in sorted(american, key=lambda c: (card_code(c), version(c))):
+                if owner.setdefault(american[card], card) != card:
+                    del products['tcgplayer-onepiece'][prefix + card]
+            american = {i.removeprefix(prefix): p for i, p in products['tcgplayer-onepiece'].items()}
+        times = Counter(american.values())
+        us = {c: values[f'tcgplayer-{game}'][str(p)][0] * rate for c, p in american.items()
+              if times[p] == 1 and str(p) in values[f'tcgplayer-{game}']}
+        eu = {int(p): v[0] for p, v in values[source].items()}
+        offered = card_prices.get_json(CARDMARKET_PRODUCTS.format(category))['products']
+        if game == 'pokemon':
+            cards = {i.removeprefix(prefix): n for i, n in names.items() if i.startswith(prefix)}
+            moves = pokemon_moves(ambiguous(cards, offered, given), output / 'pokemon-moves.json', workers)
+            matched, how = match_pokemon_cardmarket(cards, offered, given, moves, us, eu,
+                                                    {i.removeprefix(prefix): p for i, p in looked_up.items() if i.startswith(prefix)})
+            reports = json.loads(path.read_text()) if (path := output / 'reported-links.json').exists() else {}
+            settle_with_reports(matched, how, given, reports, {p['idProduct'] for p in offered}, us, eu)
+        else:
+            releases = {c: r for c, r in json.loads((output / 'onepiece-releases.json').read_text()).items() if prefix + c in names}
+            matched, how = match_onepiece_cardmarket(releases, offered, given, us, eu)
+        for identity, product in looked_up.items():  # chosen by a person on the shop's page
+            if identity.startswith(prefix):
+                matched = {c: p for c, p in matched.items() if p != product}
+                matched[identity.removeprefix(prefix)], how[identity.removeprefix(prefix)] = product, 'looked up'
+        assert len(matched) == len(set(matched.values())), 'one product for two cards'
+        others = {i: p for i, p in products[source].items() if not i.startswith(prefix)}
+        products[source] = dict(sorted({**others, **{prefix + c: p for c, p in matched.items()}}.items()))
+        unsure += [prefix + c for c, h in how.items() if h == 'unsure']
+        print(f'{source}: {dict(Counter(how.values()))}', flush=True)
+    return {**ids, 'products': products, 'unsure': sorted(unsure)}
+
+
 def update_product_ids(identities: list[str], path: Path, cache: Path, workers: int, refresh: bool, printings: list[dict]) -> dict:
-    known = {} if refresh or not path.exists() else json.loads(path.read_text())['products']
+    before = {} if refresh or not path.exists() else json.loads(path.read_text())
+    known = before.get('products', {})
     products: dict[str, dict[str, int]] = {f'{provider}-{game}': {} for provider in ('cardmarket', 'tcgplayer') for game in ('pokemon', 'onepiece')}
     for name in products:
         products[name] = {i: p for i, p in known.get(name, {}).items() if i in set(identities)}
-    pokemon = [i for i in identities if i.startswith('pokemon:') and i not in products['cardmarket-pokemon']]
+    listed = before.get('listed', {})
+    pokemon = [i for i in identities if i.startswith('pokemon:') and i not in products['cardmarket-pokemon'] and i not in listed.get('cardmarket-pokemon', {})]
     print(f'looking up {len(pokemon)} Pokemon identities', flush=True)
     with ThreadPoolExecutor(workers) as pool:
         found = dict(zip(pokemon, pool.map(lambda i: pokemon_record(i, cache), pokemon)))
@@ -202,12 +283,16 @@ def update_product_ids(identities: list[str], path: Path, cache: Path, workers: 
     for identity, ids in found.items():
         for provider, product in ids.items():
             if product:
-                products[f"{provider}-{identity.split(':')[0]}"][identity] = product
+                name = f"{provider}-{identity.split(':')[0]}"
+                products[name][identity] = product
+                if name in listed:
+                    listed[name][identity] = product
     products['tcgplayer-yugioh'] = known.get('tcgplayer-yugioh') or match_yugioh_products(printings, tcgplayer_products(2))
     products['tcgplayer-pokemon-shadowless'] = (known.get('tcgplayer-pokemon-shadowless')
                                                 or match_shadowless_products(tcgplayer_products(3, [BASE_SET_SHADOWLESS])))
     products['cardmarket-yugioh'] = known.get('cardmarket-yugioh', {})  # matched in main(), once the prices are there
-    result = {'schema_version': 1, 'updated': date.today().isoformat(), 'products': {n: dict(sorted(p.items())) for n, p in products.items()}}
+    result = {'schema_version': 1, 'updated': date.today().isoformat(), 'products': {n: dict(sorted(p.items())) for n, p in products.items()},
+              **({'listed': listed} if listed else {}), 'unsure': before.get('unsure', [])}
     card_prices.write_json(path, result)
     return result
 
@@ -219,6 +304,8 @@ def main():
     parser.add_argument('--output', type=Path, default=ROOT / 'datasets/prices')
     parser.add_argument('--cache', type=Path, default=ROOT / f'runs/prices/cache/tcgdex-{date.today().isoformat()}')
     parser.add_argument('--workers', type=int, default=12)
+    parser.add_argument('--catalogs', type=Path, default=ROOT / 'datasets/sources/catalog', help='synced catalogs: names and releases')
+    parser.add_argument('--links-only', action='store_true', help='check the product ids with the saved prices')
     parser.add_argument('--refresh-ids', action='store_true', help='look up every product id again')
     args = parser.parse_args()
     identities = json.loads(args.gallery.read_text())['identities']
@@ -226,7 +313,7 @@ def main():
     products = update_product_ids(identities, args.output / 'product-ids.json', args.cache, args.workers, args.refresh_ids,
                                   printings)['products']
     print(json.dumps({'gallery': len(identities), **{name: len(ids) for name, ids in products.items()}}), flush=True)
-    for name in card_prices.FETCHERS:
+    for name in () if args.links_only else card_prices.FETCHERS:
         source = card_prices.fetch_source(name, args.output / 'sources')
         print(f"{name}: {len(source['values'])} values, {source['date']}", flush=True)
     if not products['cardmarket-yugioh']:
@@ -234,6 +321,12 @@ def main():
         ids = json.loads((args.output / 'product-ids.json').read_text())
         card_prices.write_json(args.output / 'product-ids.json', {**ids, 'products': products})
         print(f"cardmarket-yugioh: {len(products['cardmarket-yugioh'])} products matched", flush=True)
+    names = {i: i for i in identities}
+    names.update({i: c['name'] for c in json.loads((args.catalogs / 'pokemon-en-tcgdex/catalog.json').read_text())
+                  if (i := f"pokemon:en:{c['catalog_id']}") in names})
+    save_releases(args.catalogs / 'onepiece-en-bandai/manifest.json', args.output / 'onepiece-releases.json')
+    ids = json.loads((args.output / 'product-ids.json').read_text())
+    card_prices.write_json(args.output / 'product-ids.json', check_links(ids, args.output, names, args.workers))
 
 
 if __name__ == '__main__':

@@ -11,7 +11,7 @@ int8 encoder on WASM, fp16 `corners-s640-v4-ft` detector, confidence 0.6, NMS Io
 Pokémon/One Piece rows are unchanged. The detector now comes from the export folder instead of a
 per-build re-export, so rebuilding with the same inputs gives the same bundle version.
 
-Bundle `ec8eacd57d3590d5` (2026-12-31) is built locally and **not deployed**. It adds the printing reader
+Bundle `1a1c45d6f4cb38e3` (2027-01-01) is deployed as v1.10.2. It adds the printing reader
 (`reader.fp16.onnx`, 6.2 MB, loaded on first use; it also reads the collector number of Pokémon reprints, marked `number` in the catalog), the 1st Edition stamp of old Pokémon cards (in the manifest; its place in the catalog), the readers for reverse holos of later EX sets and Legendary Collection (`set-logo.fp16.onnx`, `foil-pattern.fp16.onnx`, 0.4 MB each, loaded on first use; their cards are marked `reverse` in the catalog), prices per finish and edition, Cardmarket and TCGplayer prices for Yu-Gi-Oh!
 and the Pokémon same-artwork groups. Rows and the other models are unchanged; 83,973 of 101,754 entries have a price.
 
