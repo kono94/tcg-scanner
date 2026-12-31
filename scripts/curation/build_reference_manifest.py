@@ -19,6 +19,49 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+CATALOG = Path('datasets/sources/catalog')
+
+
+def synced_references(repo: Path, skip: frozenset[str] = frozenset()) -> tuple[list[dict], list[dict]]:
+    """Reference rows of the English TCGdex and Bandai syncs, and their records without an acquired image.
+
+    Identities (`game:en:card_id`) in `skip` are left out of both.
+    """
+    rows, missing = [], []
+    for game, subdir, filename in [('pokemon', 'pokemon-en-tcgdex', 'catalog.json'), ('onepiece', 'onepiece-en-bandai', 'manifest.json')]:
+        root = repo / CATALOG / subdir
+        payload = json.loads((root / filename).read_text())
+        for record in payload if game == 'pokemon' else payload['cards']:
+            if game == 'pokemon':
+                if record.get('domain') != 'pokemon_physical_tcg' or record.get('language') != 'en':
+                    continue
+                card_id = record['catalog_id']
+            else:
+                card_id = record['card_id']
+                if record['status'] == 'present_local':
+                    continue
+            if f'{game}:en:{card_id}' in skip:
+                continue
+            rel = record.get('image_path')
+            if not rel:
+                missing.append(dict(game=game, card_id=card_id, reason='no_acquired_image'))
+                continue
+            image = root / rel
+            if not image.resolve().is_relative_to(root.resolve()) or not image.is_file():
+                raise ValueError(f'Invalid acquired reference path: {image}')
+            sha = digest(image)
+            if sha != record['image_sha256']:
+                raise ValueError(f'Acquired reference checksum mismatch: {image}')
+            rows.append(dict(path=image.relative_to(repo).as_posix(), sha256=sha, game=game,
+                             language='en', card_id=card_id, name=record.get('name'),
+                             printing='unknown', finish='unknown', provider='TCGdex' if game == 'pokemon' else 'Bandai',
+                             source_url=record.get('image_url', record.get('source_image_url')),
+                             source_catalog_url=record.get('source_catalog_url'),
+                             image_role='digital_reference',
+                             watermark_policy='original retained; not AI restored'))
+    return rows, missing
+
+
 def collect(repo: Path) -> dict:
     rows, excluded = [], []
     old_root = repo / 'datasets/sources/catalog/onepiece-en-bandai-2024'
@@ -34,37 +77,9 @@ def collect(repo: Path) -> dict:
                          printing='unknown', finish='unknown', source_url=record.get('image_url'),
                          provider='Bandai legacy corpus', image_role='digital_reference',
                          watermark_policy='original retained; SAMPLE may be present'))
-    for subdir, filename, field in [('pokemon-en-tcgdex', 'catalog.json', None),
-                                    ('onepiece-en-bandai', 'manifest.json', 'cards')]:
-        root = repo / 'datasets/sources/catalog' / subdir
-        payload = json.loads((root / filename).read_text())
-        records = payload[field] if field else payload
-        for record in records:
-            if subdir.startswith('pokemon'):
-                if record.get('domain') != 'pokemon_physical_tcg' or record.get('language') != 'en':
-                    continue
-                game, card_id = 'pokemon', record['catalog_id']
-            else:
-                game, card_id = 'onepiece', record['card_id']
-                if record['status'] == 'present_local':
-                    continue
-            rel = record.get('image_path')
-            if not rel:
-                excluded.append(dict(game=game, card_id=card_id, reason='no_acquired_image'))
-                continue
-            image = root / rel
-            if not image.resolve().is_relative_to(root.resolve()) or not image.is_file():
-                raise ValueError(f'Invalid acquired reference path: {image}')
-            sha = digest(image)
-            if sha != record['image_sha256']:
-                raise ValueError(f'Acquired reference checksum mismatch: {image}')
-            rows.append(dict(path=image.relative_to(repo).as_posix(), sha256=sha, game=game,
-                             language='en', card_id=card_id, name=record.get('name'),
-                             printing='unknown', finish='unknown', provider='TCGdex' if game == 'pokemon' else 'Bandai',
-                             source_url=record.get('image_url', record.get('source_image_url')),
-                             source_catalog_url=record.get('source_catalog_url'),
-                             image_role='digital_reference',
-                             watermark_policy='original retained; not AI restored'))
+    synced, missing = synced_references(repo)
+    rows += synced
+    excluded += missing
     targeted = repo / 'datasets/sources/catalog/pokemon-en-pokemontcgio/targeted_downloads.json'
     if targeted.is_file():
         gap_root = targeted.parent

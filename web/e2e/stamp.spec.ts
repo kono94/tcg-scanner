@@ -39,7 +39,7 @@ test('the 1st Edition stamp is read on Pokémon, Trainer and Energy cards', asyn
       await r.detect(5000 + n, await createImageBitmap(c));
       for (const [i, quad] of quads.entries()) {
         const { hits } = await r.recognize({ captureId: 5000 + n, instanceId: String(i), revision: 0, quad, games: ['pokemon'] }, () => {});
-        const d = policy.decideMatch(hits, catalog, { preferredLanguage: 'en', languageFromSetting: true }), place = policy.cardMarks(d, catalog).find((m: string) => m !== 'foil-pattern');
+        const d = policy.decideMatch(hits, catalog, { preferredLanguage: 'en', languageFromSetting: true }), place = policy.cardMarks(d, catalog).find((m: unknown) => typeof m === 'string' && m !== 'foil-pattern');
         const held = place && await r.readMark({ captureId: 5000 + n, quad }, place), t = performance.now();
         const stored = place && await r.readMark((await r.extract(5000 + n, quad)).display, place);
         const m = held ? policy.applyPrinting(d, hits, held, catalog, 'en') : d;

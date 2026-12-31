@@ -256,9 +256,9 @@ function dropText(p: VersionPrice, currency: string): string {
 /** What the scanner read on the card, e.g. "Read on the card: STON-DE014 · German · 1st Edition". */
 function readingText(r: PrintingReading | undefined): string | null {
   const reverse = r?.reverse ? 'Reverse holo' : r?.reverse === false && r.reverseOf?.length ? 'not a reverse holo' : null;
-  if (!r || !(r.code || r.edition || reverse)) return null;
+  if (!r || !(r.code || r.number || r.edition || reverse)) return null;
   const edition = !r.code && r.edition === 'Unlimited' ? 'no 1st Edition mark' : r.edition && finishName(r.edition);
-  return `Read on the card: ${[r.code, r.language && languageName(r.language), edition, reverse].filter(Boolean).join(' · ')}`;
+  return `Read on the card: ${[r.code, r.number, r.language && languageName(r.language), edition, reverse].filter(Boolean).join(' · ')}`;
 }
 
 /** What the shown price does not tell apart although it was read on the card; null when it fits. */

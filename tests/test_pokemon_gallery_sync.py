@@ -161,6 +161,20 @@ class PokemonGallerySyncTests(unittest.TestCase):
                 syncer.sync(output=out, session=FakeSession())
             self.assertEqual((out / "keep.txt").read_text(), "keep")
 
+    def test_german_list_is_saved_as_served_and_never_replaced_by_a_short_one(self):
+        cards = [{"id": "me06-001", "localId": "001", "name": "Skaraborn"}, {"id": "me06-002", "localId": "002", "name": "Gehweiher"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "de" / "cards.json"
+            session = mock.Mock()
+            session.get.return_value = FakeResponse(cards)
+            self.assertEqual(syncer.sync_german_names(out, session), {"cards": 2, "added": 2, "removed": 0})
+            self.assertEqual(session.get.call_args.args[0], "https://api.tcgdex.net/v2/de/cards")
+            self.assertEqual(json.loads(out.read_text()), cards)
+            session.get.return_value = FakeResponse(cards[:1])
+            with self.assertRaisesRegex(ValueError, "kept the saved list"):
+                syncer.sync_german_names(out, session)
+            self.assertEqual(json.loads(out.read_text()), cards)
+
 
 if __name__ == "__main__":
     unittest.main()

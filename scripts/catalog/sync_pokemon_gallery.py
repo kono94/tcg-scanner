@@ -638,6 +638,20 @@ def sync(language: str = "en", max_images: int = 256, max_download_mib: int = 25
     return read_json(manifest_path, {})
 
 
+def sync_german_names(output: Path, session: Any | None = None) -> dict[str, int]:
+    """Save TCGdex's German card list; the bundle build names the German version of each enrolled English card from it."""
+    if session is None:
+        import requests
+        session = requests
+    payload, body = request_json_source(f"{API_BASE}/de/cards", session)
+    fresh = {record["provider_id"]: record["name"] for record in normalize_catalog(payload, "de")}
+    known = {card["id"] for card in read_json(output, [])}
+    if len(fresh) < 0.98 * len(known):
+        raise ValueError(f"German list has {len(fresh)} cards, {len(known)} are saved; kept the saved list")
+    atomic_bytes(output, body)
+    return {"cards": len(fresh), "added": len(fresh.keys() - known), "removed": len(known - fresh.keys())}
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--language", default="en")
@@ -646,11 +660,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-free-gib", type=float, default=3.0)
     parser.add_argument("--workers", type=int, default=3, choices=range(1, 5))
     parser.add_argument("--output", type=Path, default=Path("datasets/sources/catalog/pokemon-en-tcgdex"))
+    parser.add_argument("--german-names", action="store_true", help="only refresh the saved German card list")
+    parser.add_argument("--german-output", type=Path, default=Path("datasets/sources/catalog/pokemon-de-tcgdex/cards.json"))
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    if args.german_names:
+        print(json.dumps(sync_german_names(args.german_output)))
+        return 0
     try:
         manifest = sync(args.language, args.max_images, args.max_download_mib, args.min_free_gib,
                         args.output, workers=args.workers)

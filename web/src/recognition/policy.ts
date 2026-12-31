@@ -3,6 +3,7 @@
 import { Catalog, isArtwork, isBack, versionsOf, type CatalogCard } from './catalog';
 import type { Hit } from './gallery';
 import { printingKey, type PrintingReading } from './printing';
+import type { PrintedNumber } from './collector-number';
 import type { StampPlace } from './stamp';
 
 export interface MatchThresholds {
@@ -23,8 +24,8 @@ export const DEFAULT_THRESHOLDS: MatchThresholds = { minScore: 0.45, minMargin: 
  */
 export const REPRINT_GAP = 0.1;
 
-/** A mark that tells versions of a card apart: the 1st Edition stamp at its place, or what a reverse holo is told by. */
-export type CardMark = StampPlace | NonNullable<CatalogCard['reverse']>;
+/** What tells versions of a card apart: one of these collector numbers, the 1st Edition stamp at its place, or what a reverse holo is told by. */
+export type CardMark = { numbers: PrintedNumber[] } | StampPlace | NonNullable<CatalogCard['reverse']>;
 
 export interface BackThresholds {
   /** Minimum cosine similarity of the best card-back reference. */
@@ -210,13 +211,30 @@ export function applyPrinting(decision: MatchDecision, hits: readonly Hit[], rea
     }
   }
   if (decision.kind !== 'matched') return decision;
-  const m = reading.edition ? withEdition(decision, reading) : decision;
+  const numbered = reading.number ? withNumber(decision, reading, catalog) : decision;
+  const m = reading.edition ? withEdition(numbered, reading) : numbered;
   return typeof reading.reverse === 'boolean' ? withReverse(m, reading, catalog) : m;
+}
+
+/** The number settles which of the cards with this picture it is, also one the image fits less well. */
+function withNumber(decision: MatchResult, reading: PrintingReading, catalog: Catalog): MatchResult {
+  const languages = new Set(decision.plausible.map((c) => c.language)), same = samePicture(decision, catalog).filter((c) => c.number === reading.number);
+  const cards = same.some((c) => languages.has(c.language)) ? same.filter((c) => languages.has(c.language)) : same;
+  if (!cards.length) return decision;
+  return { ...decision, plausible: cards, preferred: cards.find((c) => c.language === decision.preferred?.language) ?? cards[0],
+    unresolved: decision.unresolved.filter((u) => u !== 'printing'), reading: { code: null, language: null, edition: null, number: reading.number } };
+}
+
+/** Every version of the matched picture in all sets. */
+function samePicture(decision: MatchResult, catalog: Catalog): CatalogCard[] {
+  return [...new Set([...decision.plausible, ...catalog.family(decision.top.identity), ...catalog.reprints(decision.top.identity)])];
 }
 
 function withEdition(decision: MatchResult, reading: PrintingReading): MatchResult {
   const edition = { ...decision, reading: { ...reading, code: null } };
   const stamped = decision.plausible.filter((c) => c.stamp);
+  // The number named a card that was never printed with the stamp.
+  if (decision.reading?.number && !stamped.length) return decision;
   if (reading.edition !== '1st Edition' || !stamped.length) return edition;
   // The stamp rules out the sets that were never printed with it (Base Set 2).
   const preferred = decision.preferred?.stamp ? decision.preferred : stamped.find((c) => c.language === decision.preferred?.language) ?? stamped[0];
@@ -229,7 +247,9 @@ const NO_REVERSE_HOLOS = /^(base\d|basep|gym\d|neo\d)-/;
 
 function withReverse(decision: MatchResult, reading: PrintingReading, catalog: Catalog): MatchResult {
   const seen = (cards: readonly CatalogCard[]) => ({ ...decision, reading: { ...reading, code: null, reverseOf: cards.map((c) => c.id) } });
-  const own = [...new Set([...decision.plausible, ...catalog.family(decision.top.identity)])].filter((c) => c.reverse);
+  const settled = !!decision.reading?.number;
+  const own = [...new Set([...decision.plausible, ...(settled ? [] : catalog.family(decision.top.identity))])].filter((c) => c.reverse);
+  if (settled && !own.length) return decision;
   if (!reading.reverse || !patterned(decision, catalog).length) return seen(own);
   // The older sets with the same picture had no reverse holos. A later one did (XY Evolutions), and its
   // foil was never tested against this reader, so it stays possible,
@@ -242,7 +262,7 @@ function withReverse(decision: MatchResult, reading: PrintingReading, catalog: C
 /** The versions of a matched picture whose reverse holo has the foil pattern, less similar reprints included. */
 function patterned(decision: MatchResult, catalog: Catalog): CatalogCard[] {
   const own = decision.plausible.filter((c) => c.reverse === 'foil-pattern');
-  return own.length ? own : catalog.reprints(decision.top.identity).filter((c) => c.reverse === 'foil-pattern');
+  return own.length || decision.reading?.number ? own : catalog.reprints(decision.top.identity).filter((c) => c.reverse === 'foil-pattern');
 }
 
 /** Which marks to look for on a matched card, in this order; empty when none of its versions has one. */
@@ -250,7 +270,10 @@ export function cardMarks(decision: MatchDecision, catalog: Catalog): CardMark[]
   if (decision.kind !== 'matched') return [];
   const card = decision.preferred ?? catalog.get(decision.top.identity);
   const reverse = patterned(decision, catalog).length ? 'foil-pattern' : card?.reverse, stamp = card?.stamp ?? decision.plausible.find((c) => c.stamp)?.stamp;
-  return [...(reverse ? [reverse] : []), ...(stamp ? [stamp] : [])];
+  const versions = samePicture(decision, catalog), numbers = new Map(versions.flatMap((c) => (c.number ? [[c.number, { text: c.number, left: !!c.numberLeft }]] : [])));
+  // Only a picture that exists more than once needs its number.
+  const reprinted = numbers.size > 0 && new Set(versions.map((c) => c.cardId)).size > 1;
+  return [...(reprinted ? [{ numbers: [...numbers.values()] }] : []), ...(reverse ? [reverse] : []), ...(stamp ? [stamp] : [])];
 }
 
 /** Reads the marks one after the other; a reverse holo ends it, because no 1st Edition card is one. */
@@ -258,7 +281,7 @@ export async function readMarks(marks: readonly CardMark[], read: (mark: CardMar
   let known = null as PrintingReading | null;
   for (const mark of marks) {
     const one = await read(mark).catch(() => null);
-    if (one) known = { code: null, language: null, edition: one.edition ?? known?.edition ?? null, reverse: one.reverse ?? known?.reverse ?? null };
+    if (one) known = { code: null, language: null, number: one.number ?? known?.number ?? null, edition: one.edition ?? known?.edition ?? null, reverse: one.reverse ?? known?.reverse ?? null };
     if (known?.reverse) break;
   }
   return known;
@@ -266,7 +289,7 @@ export async function readMarks(marks: readonly CardMark[], read: (mark: CardMar
 
 /** What a reading says about the physical card whatever its printing: it stays when another version is chosen. */
 export function lastingReading(reading: PrintingReading | undefined): PrintingReading | undefined {
-  return reading && (reading.edition || typeof reading.reverse === 'boolean') ? { ...reading, code: null } : undefined;
+  return reading && (reading.edition || typeof reading.reverse === 'boolean') ? { ...reading, code: null, number: undefined } : undefined;
 }
 
 /**

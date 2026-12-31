@@ -5,14 +5,16 @@ project environment, for example `.env/bin/python scripts/release/update_prices.
 
 | Stage | Script | Does |
 | --- | --- | --- |
-| `catalog/` | `sync_pokemon_gallery.py` | resumable TCGdex English Pokémon catalog + images → `datasets/sources/catalog/pokemon-en-tcgdex` |
+| `catalog/` | `sync_pokemon_gallery.py` | resumable TCGdex English Pokémon catalog + images → `datasets/sources/catalog/pokemon-en-tcgdex`; `--german-names` refreshes the German card list |
 | | `fill_pokemon_gallery_gaps.py` | exact-match pokemontcg.io images for TCGdex gaps |
 | | `sync_onepiece_gallery.py`, `sync_onepiece_ja_gallery.py` | official Bandai English/Japanese card lists |
 | | `sync_yugioh_gallery.py` | resumable YGOPRODeck English Yu-Gi-Oh! catalog (one record per artwork, TCG printings) + images → `datasets/sources/catalog/yugioh-en-ygoprodeck` |
 | | `enroll_yugioh_gallery.py` | Yu-Gi-Oh! artworks into `datasets/curated` (references, printings, set prices) + fp32 embeddings for the bundle (`--enrolled`) |
-| | `link_pokemon_reprints.py` | groups Pokémon cards that share one artwork across sets → `datasets/curated/recognition/pokemon_reprints.json` (read by the bundle build) |
+| | `check_new_sets.py` | lists One Piece and Pokémon sets that are out but not enrolled (seconds, lists only); start of [ADD_CARD_SETS.md](../docs/ADD_CARD_SETS.md) |
+| | `link_pokemon_reprints.py` | groups Pokémon cards that share one artwork across sets, with the printed totals of their sets → `datasets/curated/recognition/pokemon_reprints.json` (read by the bundle build) |
 | | `acquire_game_logos.py` | pinned official game logos for the game picker → `datasets/sources/catalog/game-logos` (bundled, not in git) |
 | | `acquire_card_backs.py` | pinned card-back references → `datasets/curated/recognition/backs` |
+| | `enroll_references.py` | newly synced One Piece/Pokémon references into `datasets/curated`, embedded with the deployed encoder and appended to its gallery index and browser export; procedure in [docs/ADD_CARD_SETS.md](../docs/ADD_CARD_SETS.md) |
 | `video/` | `mine_video_frames.py` | sharp, diverse frames from a local video excerpt |
 | | `collect_video_frames.py` | validates mined-frame manifests into localization inputs |
 | | `extract_detected_cards.py` | perspective crops of each detected card (corner detector) |

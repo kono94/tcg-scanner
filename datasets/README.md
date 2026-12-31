@@ -30,9 +30,10 @@ Data flows one way: `sources/` → proposals and review (`review/`) → `curated
 set logo of later EX reverse holos, the channel they come from and the situation (binder page, toploader, in hand).
 Source and labeling: [docs/research/POKEMON_FINISH.md](../docs/research/POKEMON_FINISH.md).
 
-Written only by `scripts/curation/curate_datasets.py` from a reference manifest and a
-root-reviewed query manifest. `curated/recognition/` holds the gallery
-(`gallery/{game}/{language}/{card_id}/reference-*.{ext}`, 24,197 references), the
+Written by `scripts/curation/curate_datasets.py` from a reference manifest and a
+root-reviewed query manifest; `scripts/catalog/enroll_references.py` appends the references of
+new sets ([docs/ADD_CARD_SETS.md](../docs/ADD_CARD_SETS.md)). `curated/recognition/` holds the gallery
+(`gallery/{game}/{language}/{card_id}/reference-*.{ext}`, 24,740 references), the
 source-isolated real query crops (`train/`, `val/`, `test/`) and the card-back references
 (`backs/`). Yu-Gi-Oh! references (`gallery/yugioh/en/<artwork_id>/`, 14,777) and their
 artwork/printing manifest (`enrolled/yugioh.json`) are written by

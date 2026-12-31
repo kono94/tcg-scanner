@@ -219,7 +219,7 @@ export class WorkerRecognizer implements Recognizer {
 
   /** Whether a card carries a mark, from the held capture or its stored display crop; null without its reader in the bundle. */
   async readMark(source: { captureId: number; quad: Quad } | Blob, mark: CardMark): Promise<PrintingReading | null> {
-    if (!(mark === 'set-logo' ? this.manifest.setLogo : mark === 'foil-pattern' ? this.manifest.foilPattern : this.manifest.stamp)) return null;
+    if (!(typeof mark === 'object' ? this.manifest.printing : mark === 'set-logo' ? this.manifest.setLogo : mark === 'foil-pattern' ? this.manifest.foilPattern : this.manifest.stamp)) return null;
     await this.ready;
     if (!(source instanceof Blob)) return this.request((requestId) => ({ type: 'read-mark', requestId, source, mark }), []);
     const card = await createImageBitmap(source, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });

@@ -9,7 +9,7 @@ describe.skipIf(!hasFixtures)('gallery search parity', () => {
     const meta = JSON.parse(readFileSync(join(EXPORT_DIR, 'gallery.json'), 'utf8')) as { identities: string[]; dimension: number };
     const raw = readFileSync(join(EXPORT_DIR, 'gallery.f16'));
     const gallery = Gallery.fromFloat16(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength), meta.dimension, meta.identities);
-    expect(gallery.rows).toBe(24197);
+    expect(gallery.rows).toBe(24740);
     for (const f of json<{ fixtures: EncoderFixture[] }>('encoder.json').fixtures) {
       const hits = gallery.search(Float32Array.from(f.embedding_torch_cpu), 5);
       expect(hits.map((h) => h.identity)).toEqual(f.topk_torch_cpu.map((h) => h.identity));

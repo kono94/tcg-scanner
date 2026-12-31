@@ -28,6 +28,8 @@ LIST = f"{BASE}/cardlist/"
 UA = "tcg-scanner-official-onepiece-reference-sync/1.0 (public catalog audit)"
 DEFAULT_OUT = Path("datasets/sources/catalog/onepiece-en-bandai")
 MAX_DEFAULT = 1024 * 1024 * 1024
+# Official card IDs with the optional artwork suffix. `_rN` reprints are left out: the card is listed under its own ID.
+CARD_ID = re.compile(r"(?:(?:OP|ST|EB|PRB|PEB)\d{2}|P)-\d{2,3}(?:_p\d+)?")
 
 
 def now():
@@ -67,8 +69,7 @@ def parse_cards(html: str, series: dict, source_url: str) -> list[dict]:
     seen = set()
     for block in soup.select("dl.modalCol[id]"):
         card_id = block.get("id", "").strip()
-        # Match exact physical card print IDs and optional official art suffix.
-        if not re.fullmatch(r"(?:OP|ST|EB)\d{2}-\d{2,3}(?:_p\d+)?|P-\d{2,3}(?:_p\d+)?", card_id):
+        if not CARD_ID.fullmatch(card_id):
             continue
         image = block.select_one("img.lazy[data-src]")
         if not image:

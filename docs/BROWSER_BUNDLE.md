@@ -11,17 +11,17 @@ int8 encoder on WASM, fp16 `corners-s640-v4-ft` detector, confidence 0.6, NMS Io
 Pokémon/One Piece rows are unchanged. The detector now comes from the export folder instead of a
 per-build re-export, so rebuilding with the same inputs gives the same bundle version.
 
-Bundle `983860a3576f2f7f` (2026-12-31) is built locally and **not deployed**. It adds the printing reader
-(`reader.fp16.onnx`, 6.2 MB, loaded on first use), the 1st Edition stamp of old Pokémon cards (in the manifest; its place in the catalog), the readers for reverse holos of later EX sets and Legendary Collection (`set-logo.fp16.onnx`, `foil-pattern.fp16.onnx`, 0.4 MB each, loaded on first use; their cards are marked `reverse` in the catalog), prices per finish and edition, Cardmarket and TCGplayer prices for Yu-Gi-Oh!
+Bundle `ec8eacd57d3590d5` (2026-12-31) is built locally and **not deployed**. It adds the printing reader
+(`reader.fp16.onnx`, 6.2 MB, loaded on first use; it also reads the collector number of Pokémon reprints, marked `number` in the catalog), the 1st Edition stamp of old Pokémon cards (in the manifest; its place in the catalog), the readers for reverse holos of later EX sets and Legendary Collection (`set-logo.fp16.onnx`, `foil-pattern.fp16.onnx`, 0.4 MB each, loaded on first use; their cards are marked `reverse` in the catalog), prices per finish and edition, Cardmarket and TCGplayer prices for Yu-Gi-Oh!
 and the Pokémon same-artwork groups. Rows and the other models are unchanged; 83,973 of 101,754 entries have a price.
 
 | Content | Rows / entries |
 | --- | --- |
-| Pokémon + One Piece card rows (EN, with German Pokémon versions) | 24,038 |
+| Pokémon + One Piece card rows (EN, with German Pokémon versions) | 24,581 |
 | Yu-Gi-Oh! artwork rows (EN) | 14,777 |
 | Card-back rows | 7 (Pokémon 3, One Piece 3, Yu-Gi-Oh! 1) |
 | Catalog entries | 101,754 (`catalog.json` 27.8 MB) |
-| `gallery.f16` | 38,822 rows, 29.8 MB |
+| `gallery.f16` | 39,365 rows, 30.2 MB |
 | Game logos (`logos/`, from `scripts/catalog/acquire_game_logos.py`) | 3 |
 
 ## Yu-Gi-Oh!

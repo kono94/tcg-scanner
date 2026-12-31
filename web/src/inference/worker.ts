@@ -7,10 +7,11 @@ import { rgbFromRGBA, type Quad, type RGBImage } from '../vision/image';
 import { letterboxFor, portraitQuad } from '../vision/quad';
 import { boxOfQuad, decodePose } from '../vision/pose';
 import { CANONICAL_HEIGHT, CANONICAL_WIDTH, encoderTensor, warpCard, warpRegion } from '../vision/preprocess';
+import { NUMBER_CARD, NUMBER_INPUT, NUMBER_REGION, numberTensor, readNumber } from '../recognition/collector-number';
 import { PATTERN_CARD, PATTERN_INPUT, patternTensor, reverseFromPattern } from '../recognition/foil-pattern';
 import { LOGO_INPUT, LOGO_REGION, logoTensor, reverseFromLogo } from '../recognition/set-logo';
 import { STAMP_CARD, stampReader, stampRegion } from '../recognition/stamp';
-import { CARD, combineReadings, INPUT, readPrinting, stripTensor, ZONE, type PrintingReading } from '../recognition/printing';
+import { CARD, combineReadings, INPUT, readPrinting, stripTensor, ZONE, type PrintingReading, type Strip } from '../recognition/printing';
 import type { BundleManifest, FromWorker, Provider, Quality, ToWorker } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -383,7 +384,7 @@ let readStampPart: ReturnType<typeof stampReader> | null = null;
 
 async function readMark(msg: Extract<ToWorker, { type: 'read-mark' }>) {
   const started = performance.now(), { source, mark } = msg;
-  const card = mark === 'foil-pattern' ? PATTERN_CARD : STAMP_CARD, region = mark === 'foil-pattern' ? { x: 0, y: 0, ...PATTERN_CARD } : mark === 'set-logo' ? LOGO_REGION : stampRegion(mark);
+  const card = typeof mark === 'object' ? NUMBER_CARD : mark === 'foil-pattern' ? PATTERN_CARD : STAMP_CARD, region = typeof mark === 'object' ? NUMBER_REGION : mark === 'foil-pattern' ? { x: 0, y: 0, ...PATTERN_CARD } : mark === 'set-logo' ? LOGO_REGION : stampRegion(mark);
   let part: RGBImage;
   if ('card' in source) {
     zoneCtx = context(zoneCtx, region.width, region.height);
@@ -396,7 +397,11 @@ async function readMark(msg: Extract<ToWorker, { type: 'read-mark' }>) {
   }
   const reading: PrintingReading = { code: null, language: null, edition: null };
   let score: number;
-  if (mark === 'set-logo') {
+  if (typeof mark === 'object') {
+    const { number, gap } = await readNumber((left, rows) => runTextModel(numberTensor(part, left, rows), rows.length, NUMBER_INPUT), manifest!.printing!.characters, mark.numbers);
+    score = gap;
+    reading.number = number;
+  } else if (mark === 'set-logo') {
     const model = await setLogoModel();
     const out = await model.run({ image: new ort.Tensor('float32', logoTensor(part), [1, LOGO_INPUT.height, LOGO_INPUT.width, 3]) });
     score = (out.logo.data as Float32Array)[0];
@@ -411,19 +416,21 @@ async function readMark(msg: Extract<ToWorker, { type: 'read-mark' }>) {
     ({ score, edition: reading.edition } = readStampPart(part, mark));
   }
   const ms = Math.round(performance.now() - started);
-  debug('mark', { mark, score: +score.toFixed(3), edition: reading.edition, reverse: reading.reverse, ms });
+  debug('mark', { mark: typeof mark === 'object' ? 'number' : mark, score: +score.toFixed(3), number: reading.number, edition: reading.edition, reverse: reading.reverse, ms });
   post({ type: 'printing-read', requestId: msg.requestId, reading, ms });
 }
 
 async function readPixels(zone: RGBImage, codes: string[]): Promise<PrintingReading> {
-  const session = await printingReader();
-  const { code, language, edition } = await readPrinting(async (column, rows) => {
-    const input = new ort.Tensor('float32', stripTensor(zone, column, rows), [rows.length, 3, INPUT.height, INPUT.width]);
-    const out = (await session.run({ [session.inputNames[0]]: input }))[session.outputNames[0]];
-    const [, steps, classes] = out.dims, data = (out.data as Float32Array).map((p) => Math.log(Math.max(p, 1e-7)));
-    return rows.map((_, i) => ({ data: data.subarray(i * steps * classes, (i + 1) * steps * classes), steps, classes }));
-  }, manifest!.printing!.characters, codes);
+  const { code, language, edition } = await readPrinting((column, rows) => runTextModel(stripTensor(zone, column, rows), rows.length, INPUT), manifest!.printing!.characters, codes);
   return { code, language, edition };
+}
+
+/** Log probabilities of `count` strips. */
+async function runTextModel(strips: Float32Array, count: number, size: { width: number; height: number }): Promise<Strip[]> {
+  const session = await printingReader();
+  const out = (await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', strips, [count, 3, size.height, size.width]) }))[session.outputNames[0]];
+  const [, steps, classes] = out.dims, data = (out.data as Float32Array).map((p) => Math.log(Math.max(p, 1e-7)));
+  return Array.from({ length: count }, (_, i) => ({ data: data.subarray(i * steps * classes, (i + 1) * steps * classes), steps, classes }));
 }
 
 async function encodeCapture(msg: Extract<ToWorker, { type: 'encode-capture' }>) {

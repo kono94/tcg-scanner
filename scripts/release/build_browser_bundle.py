@@ -16,7 +16,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'deploy/scanner/price-service')]
 import card_prices
-from training.recognition import foil_pattern, set_logo
+from training.recognition import collector_number, foil_pattern, set_logo
 from training.recognition.backbone import sha256_file
 
 
@@ -264,7 +264,8 @@ def main():
     gallery_ids = [gallery['identities'][i] for i in keep]
     # Pokemon cards sharing one artwork across sets (scripts/catalog/link_pokemon_reprints.py).
     reprints_path = args.dataset / 'recognition/pokemon_reprints.json'
-    reprints = {card: group[0] for group in json.loads(reprints_path.read_text())['groups'] for card in group} if reprints_path.exists() else {}
+    reprint_data = json.loads(reprints_path.read_text()) if reprints_path.exists() else {'groups': []}
+    reprints = {card: group[0] for group in reprint_data['groups'] for card in group}
     # Where each card carries the 1st Edition stamp (scripts/release/build_stamp_reader.py).
     stamp_path = args.printing_reader / 'pokemon-stamp.json'
     stamp = json.loads(stamp_path.read_text()) if stamp_path.exists() else None
@@ -276,6 +277,9 @@ def main():
         meta = json.loads((args.dataset / (ref['image'] + '.json')).read_text())['source_record']
         game, language, card_id = identity.split(':', 2)
         marks = {'reprint': reprints[card_id]} if game == 'pokemon' and card_id in reprints else {}
+        number = collector_number.printed_number(card_id, reprint_data.get('printed_totals', {})) if marks else None
+        if number:
+            marks |= {'number': number, **({'numberLeft': True} if collector_number.on_the_left(card_id) else {})}
         if stamp and game == 'pokemon' and language == 'en' and card_id in stamp['cards']:
             marks['stamp'] = stamp['cards'][card_id]
         told_by = None if game != 'pokemon' else 'set-logo' if set_logo.carries(card_id, meta.get('name') or '') else 'foil-pattern' if card_id.rsplit('-', 1)[0] in foil_pattern.SETS else None

@@ -102,7 +102,7 @@ describe('foil pattern of Legendary Collection', () => {
   it('leaves an unclear pattern open and reads no stamp after a reverse holo', async () => {
     expect([0.95, 0.5, 0.01].map(reverseFromPattern)).toEqual([true, null, false]);
     const asked: string[] = [], answers = { 'foil-pattern': reading(false), left: { ...reading(null), edition: 'Unlimited' as const } };
-    const read = (first: boolean) => readMarks(['foil-pattern', 'left'], async (m) => { asked.push(m); return m === 'foil-pattern' ? reading(first) : answers.left; });
+    const read = (first: boolean) => readMarks(['foil-pattern', 'left'], async (m) => { asked.push(String(m)); return m === 'foil-pattern' ? reading(first) : answers.left; });
     expect(await read(false)).toMatchObject({ reverse: false, edition: 'Unlimited' });
     expect(await read(true)).toMatchObject({ reverse: true, edition: null });
     expect(asked).toEqual(['foil-pattern', 'left', 'foil-pattern']);

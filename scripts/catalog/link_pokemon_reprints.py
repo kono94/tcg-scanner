@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Group Pokemon cards that share one artwork across sets or finishes (Base Set / Base Set 2, holo / non-holo).
 
-The groups let the app keep every such version possible until the printing is read. Same name plus
+The groups let the app keep every such version possible until the printing is read. `printed_totals`
+holds the number after the slash of each of their sets (TCGdex `cardCount.official`), for reading 4/102. Same name plus
 encoder similarity proposes pairs; the artwork itself has to correlate in both reference images.
 MIN_ART was set by eye on 2026-12-30: every one of the 81 pairs between 0.70 and 0.80 shows the same
 art, and the different artworks found (e.g. Forretress hgss3-3 / col1-5) all score below 0.70.
@@ -13,11 +14,13 @@ from concurrent.futures import ProcessPoolExecutor
 import json
 from pathlib import Path
 import re
+import urllib.request
 
 import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
+SETS_URL = 'https://api.tcgdex.net/v2/en/sets'
 MIN_SIMILARITY = 0.72
 MIN_ART = 0.7
 GENERIC_ENERGY = re.compile(r'^(basic )?(grass|fire|water|lightning|psychic|fighting|darkness|metal|fairy|dragon) energy$', re.I)
@@ -32,6 +35,13 @@ def artwork_match(pair: tuple[str, str]) -> float:
         worst = min(worst, max(float(cv2.matchTemplate(other[:300], cv2.resize(patch, None, fx=z, fy=z), cv2.TM_CCOEFF_NORMED).max())
                                for z in (0.86, 0.93, 1, 1.07, 1.15)))
     return worst
+
+
+def printed_totals(sets: set[str]) -> dict[str, int]:
+    request = urllib.request.Request(SETS_URL, headers={'User-Agent': 'Mozilla/5.0'})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        official = {s['id']: s['cardCount']['official'] for s in json.load(response)}
+    return {s: official[s] for s in sorted(sets) if official.get(s)}
 
 
 def groups_of(pairs: list[tuple[str, str]]) -> list[list[str]]:
@@ -72,8 +82,9 @@ def main():
     with ProcessPoolExecutor(args.workers) as pool:
         art = list(pool.map(artwork_match, [tuple(str(args.dataset / cards[i]['ref']) for i in p) for p in pairs], chunksize=50))
     groups = groups_of([(a[11:], b[11:]) for (a, b), score in zip(pairs, art) if score >= MIN_ART])
+    totals = printed_totals({c.rsplit('-', 1)[0] for g in groups for c in g})
     args.output.write_text(json.dumps({'schema_version': 1, 'min_similarity': MIN_SIMILARITY, 'min_art': MIN_ART,
-                                       'encoder_sha256': manifest['components']['encoder'], 'groups': groups}, indent=0) + '\n')
+                                       'encoder_sha256': manifest['components']['encoder'], 'printed_totals': totals, 'groups': groups}, indent=0) + '\n')
     print(json.dumps({'pairs': len(pairs), 'groups': len(groups), 'cards': sum(map(len, groups)), 'largest': max(map(len, groups))}))
 
 

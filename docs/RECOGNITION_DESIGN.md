@@ -11,7 +11,8 @@ The scanner recognizes a card by **similarity search against enrolled reference 
 not by a classifier with one output per card. Adding a card, set or language means adding
 references and metadata and embedding them; the encoder only needs retraining when
 measured accuracy requires it (then the whole gallery is re-embedded). Accuracy on a new
-game is an empirical question that needs its own held-out evaluation.
+game is an empirical question that needs its own held-out evaluation. The steps for new
+sets are in [ADD_CARD_SETS.md](ADD_CARD_SETS.md).
 
 Three decisions stay separate: the encoder (pretrained backbone, fine-tuned), the training
 objective (ArcFace angular margin), and the search policy (normalized embeddings, cosine
@@ -80,7 +81,7 @@ pretrained backbones under the same isolation and evaluation.
 
 ## Search and match policy
 
-- Exact matrix search over all gallery rows (24,038 card rows plus card backs in the
+- Exact matrix search over all gallery rows (24,581 card rows plus card backs in the
   bundle); approximate search only if measured need and recall cost justify it.
 - Scores are per identity (best template), and ambiguity is measured against the best hit
   from a **different artwork family**, not another language/printing of the same art.

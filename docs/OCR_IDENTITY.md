@@ -59,6 +59,28 @@ stamped cards were read as Unlimited. On **simulated** references (150-430 px, b
 its absence without glare; covered by glare, about one in several hundred was. There is no German reference, so the German stamp
 is assumed to look the same. No phone photo of a stamped card has been tested.
 
+## Pokémon collector number (`pokemon-number-v1`)
+
+759 groups of Pokémon cards share one picture across sets (Base Set / Base Set 2 / Legendary Collection / XY Evolutions, 151 / Prismatic
+Evolutions); in 191 of them the versions differ in price by at least 3 times and €20. The picture match then often picks the wrong
+set. `training/recognition/collector_number.py` (browser: `web/src/recognition/collector-number.ts`) reads the number with the text
+model of the Yu-Gi-Oh! reader, **only for cards in such a group** and only among the numbers of that group. A number counts when it is
+nearly as likely as the best free reading and clearly ahead of the next one, so a digit may look wrong as long as no other number of the group fits; it then settles the set, also against the picture's best
+hit, and marks the named card cannot have (stamp, foil pattern) are dropped. Printed totals come from TCGdex (`printed_totals`
+in `pokemon_reprints.json`). Promos and special numberings (H1, TG01) are not read. About 0.3 s per card in desktop Chrome.
+
+| Test | Read | Wrong |
+| --- | --- | --- |
+| Reference scans of 260 cards from all sets | 260 | 0 |
+| The same shrunk to 350 px card width, blurred, JPEG | 225 | 0 |
+| Phone photos, October 2026: the 6 cards with a reprinted picture | 6 | 0 (the picture match had the wrong set on 4) |
+| Phone photos, 200 other matched cards against numbers of cards with the same name | 127 | 1 (121/197 read as 122/197, a neighbour in the same set) |
+| 190 phone photos against the numbers of a random group, the true version missing | 0 | 0 |
+| Old cards cut out of binder videos, about 360 px, compressed | 2 of 125 | 0 |
+
+The card has to be large and sharp: of the phone cards 230 to 260 px wide about one in ten was read, at 260 to 300 px about two in three. Old cards, whose number is
+smaller, were only tested as scans and in video, not on phone photos. The four corrected cards are three different cards, all modern.
+
 ## Pokémon reverse holos (`pokemon-set-logo-v1`, `pokemon-foil-pattern-v1`)
 
 Foil looks different under every light, so a general "does it shine" test does not transfer: trained on all footage but one

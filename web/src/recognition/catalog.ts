@@ -13,6 +13,9 @@ export interface CatalogCard {
   printing: string;
   /** Cards with the same value show one artwork in different sets or finishes (Base Set / Base Set 2). */
   reprint?: string;
+  /** Collector number as printed (022/131), and whether it stands on the left; only on cards with `reprint`. */
+  number?: string;
+  numberLeft?: true;
   /** Where the card carries the 1st Edition stamp (old Pokémon sets); absent: it has none or it is not read. */
   stamp?: StampPlace;
   /** What its reverse holo is told by: the set logo over the artwork (later EX sets) or a foil pattern over the whole card (Legendary Collection). */

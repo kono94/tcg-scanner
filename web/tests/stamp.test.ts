@@ -101,7 +101,7 @@ describe('reading the stamp during a scan', () => {
 
   it('settles the price in single mode', async () => {
     const asked: string[] = [];
-    const s = new PageSession({ detect: async () => detected, recognize: async () => ({ hits: found, quality, ms: { rectify: 1, embed: 1, search: 1 } }), readMark: async (_s, place) => { asked.push(place); return stamped; }, release() {} },
+    const s = new PageSession({ detect: async () => detected, recognize: async () => ({ hits: found, quality, ms: { rectify: 1, embed: 1, search: 1 } }), readMark: async (_s, place) => { asked.push(String(place)); return stamped; }, release() {} },
       { catalog, prices, preferredLanguage: () => 'en' });
     await s.capture(bitmap());
     await settle();
@@ -111,7 +111,7 @@ describe('reading the stamp during a scan', () => {
 
   it('does not look on a card that reaches the edge of the image', async () => {
     const asked: string[] = [];
-    const s = new PageSession({ detect: async () => detected, recognize: async () => ({ hits: found, quality: { ...quality, cut: true }, ms: { rectify: 1, embed: 1, search: 1 } }), readMark: async (_s, place) => { asked.push(place); return plain; }, release() {} },
+    const s = new PageSession({ detect: async () => detected, recognize: async () => ({ hits: found, quality: { ...quality, cut: true }, ms: { rectify: 1, embed: 1, search: 1 } }), readMark: async (_s, place) => { asked.push(String(place)); return plain; }, release() {} },
       { catalog, prices, preferredLanguage: () => 'en' });
     await s.capture(bitmap());
     await settle();

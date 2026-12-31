@@ -27,6 +27,8 @@ export interface PrintingReading {
   /** As printed, e.g. STON-DE014. */
   code: string | null;
   language: string | null;
+  /** Collector number of a Pokémon card whose picture exists in several sets, e.g. 4/102; absent or null while open. */
+  number?: string | null;
   edition: Edition | null;
   /** Reverse holo or not (Pokémon); absent or null while open. */
   reverse?: boolean | null;
@@ -39,18 +41,23 @@ export interface Strip { data: Float32Array; steps: number; classes: number }
 /** Reads the given rows of the code (right) or edition (left) column. */
 export type ReadStrips = (column: 'code' | 'edition', rows: number[]) => Promise<Strip[]>;
 
-/** Rows of one column of the zone as model input: resized to INPUT (bilinear), BGR, -1..1. */
+/** Rows of one column of the zone as model input. */
 export function stripTensor(zone: RGBImage, column: 'code' | 'edition', rows: readonly number[]): Float32Array {
-  const { width: w, height: h } = INPUT, plane = w * h, out = new Float32Array(rows.length * 3 * plane);
-  const x0 = column === 'code' ? CODE_X : EDITION_X;
-  rows.forEach((row, n) => {
+  const x = column === 'code' ? CODE_X : EDITION_X;
+  return stripsTensor(zone, rows.map((row) => ({ x, y: row * ROW_STEP })), { width: STRIP_WIDTH, height: ROW_HEIGHT }, INPUT);
+}
+
+/** Equal parts of an image as input of the text model: resized to `input` (bilinear), BGR, -1..1. */
+export function stripsTensor(image: RGBImage, at: readonly { x: number; y: number }[], size: { width: number; height: number }, input: { width: number; height: number }): Float32Array {
+  const { width: w, height: h } = input, plane = w * h, out = new Float32Array(at.length * 3 * plane);
+  at.forEach(({ x: x0, y: y0 }, n) => {
     for (let y = 0; y < h; y++) {
-      const v = Math.min(ROW_HEIGHT - 1, Math.max(0, ((y + 0.5) * ROW_HEIGHT) / h - 0.5)), top = Math.floor(v), fy = v - top, below = Math.min(ROW_HEIGHT - 1, top + 1);
+      const v = Math.min(size.height - 1, Math.max(0, ((y + 0.5) * size.height) / h - 0.5)), top = Math.floor(v), fy = v - top, below = Math.min(size.height - 1, top + 1);
       for (let x = 0; x < w; x++) {
-        const u = Math.min(STRIP_WIDTH - 1, Math.max(0, ((x + 0.5) * STRIP_WIDTH) / w - 0.5)), left = Math.floor(u), fx = u - left, right = Math.min(STRIP_WIDTH - 1, left + 1);
+        const u = Math.min(size.width - 1, Math.max(0, ((x + 0.5) * size.width) / w - 0.5)), left = Math.floor(u), fx = u - left, right = Math.min(size.width - 1, left + 1);
         for (let c = 0; c < 3; c++) {
-          const at = (yy: number, xx: number) => zone.data[((row * ROW_STEP + yy) * zone.width + x0 + xx) * 3 + 2 - c];
-          const value = (at(top, left) * (1 - fx) + at(top, right) * fx) * (1 - fy) + (at(below, left) * (1 - fx) + at(below, right) * fx) * fy;
+          const pixel = (yy: number, xx: number) => image.data[((y0 + yy) * image.width + x0 + xx) * 3 + 2 - c];
+          const value = (pixel(top, left) * (1 - fx) + pixel(top, right) * fx) * (1 - fy) + (pixel(below, left) * (1 - fx) + pixel(below, right) * fx) * fy;
           out[(n * 3 + c) * plane + y * w + x] = value / 127.5 - 1;
         }
       }

@@ -52,7 +52,7 @@ flowchart TD
   match -->|yes| versions
   pick --> versions
   subgraph versions[Possible versions]
-    pokemon["Pokémon: picture gives card and set. The 1st Edition stamp and the reverse holos of later EX sets and Legendary Collection are read. Open: finish of other sets, unreadable marks, same-artwork sets"]
+    pokemon["Pokémon: picture gives card and set. The collector number (reprinted pictures only), the 1st Edition stamp and the reverse holos of later EX sets and Legendary Collection are read. Open: finish of other sets, unreadable marks and numbers"]
     yugioh["Yu-Gi-Oh!: picture gives the artwork. Set code, language and edition are read. Open: unreadable parts, several rarities of one code"]
     onepiece["One Piece: picture gives number and art version. Open: foil of a few cards"]
   end
@@ -87,7 +87,8 @@ so a valuable version is never dropped silently. The review shows the cards with
   never the assumed finish while another one is priced.
 - **Same-artwork Pokémon reprints** (for example Jungle and Base Set 2) stay possible for a match while their own score
   is within 0.1 of the best (`REPRINT_GAP`, uncalibrated). The groups come from
-  `scripts/catalog/link_pokemon_reprints.py`.
+  `scripts/catalog/link_pokemon_reprints.py`. The collector number read on the card settles which one it is
+  ([OCR_IDENTITY.md](OCR_IDENTITY.md)); unread, they stay possible.
 - **The 1st Edition stamp of Pokémon cards** (Base Set to Neo Destiny only) is read from the image (`docs/OCR_IDENTITY.md`).
   Found, it also rules out same-artwork sets that never had one, such as Base Set 2. Not there on a clearly visible
   place, it rules out the 1st Edition; Shadowless stays open. With glare or blur the edition stays open.

@@ -19,8 +19,9 @@ resumes from it on the next run.
 | `scripts/catalog/sync_onepiece_gallery.py` | official English card list (`select#series`, `dl.modalCol`) | `_pN` artwork records stay separate identities (`onepiece:en:OP01-001_p1`); `--sets OP12 OP01` limits a run, `--catalog-only` skips downloads, `--max-download-bytes` caps a pass (1 GiB), at most three workers |
 | `scripts/catalog/sync_onepiece_ja_gallery.py` | official Japanese card list | same parser; Japanese identities never replace English ones |
 
-Then `scripts/curation/build_reference_manifest.py` collects all acquired references with
-hashes, and `scripts/curation/curate_datasets.py` promotes them into the gallery. Read the
+New references are admitted into the gallery with `scripts/catalog/enroll_references.py`
+([ADD_CARD_SETS.md](ADD_CARD_SETS.md)). `scripts/curation/build_reference_manifest.py` and
+`scripts/curation/curate_datasets.py` rebuild `datasets/curated` as a whole. Read the
 live manifests for coverage; counts are not copied into docs so they cannot go stale.
 Downloaded assets are digital references, not camera captures, and public availability does
 not establish reuse rights.
