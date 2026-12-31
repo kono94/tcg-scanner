@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { BatchSession, type BatchBackend, type BatchStore } from '../src/batch/session';
 import type { SavedPage } from '../src/collection/store';
 import type { PriceService } from '../src/prices/service';
@@ -14,8 +14,9 @@ import { boxCorners } from '../src/vision/quad';
 const folder = join(import.meta.dirname, '../../models/printing-reader'), parity = join(folder, 'pokemon-stamp-parity.json');
 
 describe.skipIf(!existsSync(parity))('1st Edition stamp', () => {
-  const template = JSON.parse(readFileSync(join(folder, 'pokemon-stamp.json'), 'utf8')) as StampTemplate;
-  const read = stampReader(template);
+  let read: ReturnType<typeof stampReader>;
+  // A skipped describe still runs its body, so the file is read in a hook.
+  beforeAll(() => { read = stampReader(JSON.parse(readFileSync(join(folder, 'pokemon-stamp.json'), 'utf8')) as StampTemplate); });
 
   it('scores and decides like the Python reader', () => {
     const rows = JSON.parse(readFileSync(parity, 'utf8')) as { card: string; place: StampPlace; window: string; score: number; edition: string | null }[];
