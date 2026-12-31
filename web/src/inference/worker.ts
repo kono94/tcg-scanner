@@ -4,9 +4,11 @@ import * as ort from 'onnxruntime-web/webgpu';
 import { Gallery, gameMask } from '../recognition/gallery';
 import { appearanceFingerprint } from '../batch/duplicates';
 import { rgbFromRGBA, type Quad, type RGBImage } from '../vision/image';
-import { letterboxFor } from '../vision/quad';
+import { letterboxFor, portraitQuad } from '../vision/quad';
 import { boxOfQuad, decodePose } from '../vision/pose';
-import { CANONICAL_HEIGHT, CANONICAL_WIDTH, encoderTensor, warpCard } from '../vision/preprocess';
+import { CANONICAL_HEIGHT, CANONICAL_WIDTH, encoderTensor, warpCard, warpRegion } from '../vision/preprocess';
+import { STAMP_CARD, stampReader, stampRegion } from '../recognition/stamp';
+import { CARD, combineReadings, INPUT, readPrinting, stripTensor, ZONE, type PrintingReading } from '../recognition/printing';
 import type { BundleManifest, FromWorker, Provider, Quality, ToWorker } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -215,15 +217,28 @@ async function detect(msg: Extract<ToWorker, { type: 'detect' }>) {
   capture = { id: msg.captureId, image: { width, height, data: rgbBuffer } };
   fullCtx.canvas.width = fullCtx.canvas.height = 1; // free the full-size RGBA backing store now
   debug('detect:pixels', { rgbMB: +(rgbBuffer.byteLength / 1e6).toFixed(1) });
+  const found = await locate(bitmap);
+  bitmap.close();
+  post({ type: 'detected', captureId: msg.captureId, width, height, boxes: found.map((f) => boxOfQuad(f.corners, f.score)),
+    quads: found.map((f) => f.corners), ms: performance.now() - started });
+}
+
+/** Cards in an image, best first. `share`: how much of the detector's input the image fills, the rest is padding. */
+async function locate(bitmap: ImageBitmap, share = 1): Promise<ReturnType<typeof decodePose>> {
+  const { width, height } = bitmap;
   const size = manifest!.detector.size;
   const lb = letterboxFor(width, height, size);
+  if (share < 1) {
+    lb.scale *= share;
+    lb.padX = Math.round((size - width * lb.scale) / 2);
+    lb.padY = Math.round((size - height * lb.scale) / 2);
+  }
   const box = boxCtx = context(boxCtx, size, size);
   const pad = manifest!.detector.pad_value;
   box.fillStyle = `rgb(${pad},${pad},${pad})`;
   box.fillRect(0, 0, size, size);
   box.imageSmoothingQuality = 'high';
   box.drawImage(bitmap, lb.padX, lb.padY, Math.round(width * lb.scale), Math.round(height * lb.scale));
-  bitmap.close();
   const small = box.getImageData(0, 0, size, size).data;
   const plane = size * size;
   const input = new Float32Array(3 * plane);
@@ -239,9 +254,29 @@ async function detect(msg: Extract<ToWorker, { type: 'detect' }>) {
   });
   const d = manifest!.detector;
   // Corner model: the predicted corners are used directly for perspective correction.
-  const found = decodePose(output.data as Float32Array, output.dims[2], lb, d.conf, d.iou);
-  post({ type: 'detected', captureId: msg.captureId, width, height, boxes: found.map((f) => boxOfQuad(f.corners, f.score)),
-    quads: found.map((f) => f.corners), ms: performance.now() - started });
+  return decodePose(output.data as Float32Array, output.dims[2], lb, d.conf, d.iou);
+}
+
+/**
+ * How much of the detector's input a close-up fills, in the order tried. The detector knows cards at
+ * the size they have on a page and misses one that fills the picture.
+ */
+const PHOTO_SHARES = [0.5, 0.35, 0.7, 1];
+
+/** Zones of the largest card in a photo, one per size it was found at. The held capture stays as it is. */
+async function* photoZones(photo: ImageBitmap): AsyncGenerator<RGBImage> {
+  const { width, height } = photo;
+  const ctx = context(null, width, height);
+  ctx.drawImage(photo, 0, 0);
+  const image = rgbFromRGBA(ctx.getImageData(0, 0, width, height).data, width, height);
+  ctx.canvas.width = ctx.canvas.height = 1; // free the full-size pixels now
+  const area = (q: Quad) => Math.abs(q.reduce((sum, [x, y], i) => sum + x * q[(i + 1) % 4][1] - q[(i + 1) % 4][0] * y, 0));
+  try {
+    for (const share of PHOTO_SHARES) {
+      const card = (await locate(photo, share)).sort((a, b) => area(b.corners) - area(a.corners))[0];
+      if (card) yield warpRegion(image, portraitQuad(card.corners), CARD.width, CARD.height, ZONE);
+    }
+  } finally { photo.close(); }
 }
 
 function quality(quad: Quad, crop: RGBImage): Quality {
@@ -293,7 +328,82 @@ async function extract(msg: Extract<ToWorker, { type: 'extract' }>) {
   const thumb = await thumbCtx.canvas.convertToBlob({ type: 'image/jpeg', quality: 0.7 });
   cropCtx = rgbCanvas(warpCard(capture.image, msg.quad, msg.display.width, msg.display.height), cropCtx);
   const display = await cropCtx.canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
-  post({ type: 'extracted', requestId: msg.requestId, canonical, display, thumb, quality: q, appearance: appearanceFingerprint(crop) });
+  let zone: Blob | undefined;
+  if (msg.zone) {
+    zoneCtx = rgbCanvas(warpRegion(capture.image, msg.quad, CARD.width, CARD.height, ZONE), zoneCtx);
+    zone = await zoneCtx.canvas.convertToBlob({ type: 'image/jpeg', quality: 0.95 });
+  }
+  post({ type: 'extracted', requestId: msg.requestId, canonical, display, thumb, zone, quality: q, appearance: appearanceFingerprint(crop) });
+}
+
+let reader: Promise<ort.InferenceSession> | null = null;
+
+/** The reader runs on the CPU path everywhere: small, rarely needed, and the GPU sessions stay as they are. */
+function printingReader(): Promise<ort.InferenceSession> {
+  const { path } = manifest!.printing!;
+  const base = modelUrls!.detector.slice(0, modelUrls!.detector.indexOf(manifest!.detector.fp16?.path ?? manifest!.detector.path));
+  reader ??= fetchCached(`${base}${path}?v=${manifest!.version}`, modelUrls!.cache, 'reader')
+    .then((bytes) => ort.InferenceSession.create(new Uint8Array(bytes), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }));
+  reader.catch(() => { reader = null; });
+  return reader;
+}
+
+let zoneCtx: OffscreenCanvasRenderingContext2D | null = null;
+
+async function readZone(msg: Extract<ToWorker, { type: 'read-printing' }>) {
+  const started = performance.now();
+  const { source } = msg;
+  let reading: PrintingReading | null = null;
+  if ('photo' in source) {
+    const readings: PrintingReading[] = [];
+    for await (const zone of photoZones(source.photo)) {
+      readings.push(await readPixels(zone, msg.codes));
+      reading = combineReadings(readings);
+      if (reading?.code && reading.edition) break;
+    }
+  } else if ('zone' in source) {
+    zoneCtx = context(zoneCtx, ZONE.width, ZONE.height);
+    zoneCtx.drawImage(source.zone, 0, 0);
+    source.zone.close();
+    reading = await readPixels(rgbFromRGBA(zoneCtx.getImageData(0, 0, ZONE.width, ZONE.height).data, ZONE.width, ZONE.height), msg.codes);
+  } else {
+    if (!capture || capture.id !== source.captureId) throw new Error('Capture was released');
+    reading = await readPixels(warpRegion(capture.image, source.quad, CARD.width, CARD.height, ZONE), msg.codes);
+  }
+  const ms = Math.round(performance.now() - started);
+  debug('printing', { code: reading?.code, edition: reading?.edition, ms });
+  post({ type: 'printing-read', requestId: msg.requestId, reading, ms });
+}
+
+let readStampPart: ReturnType<typeof stampReader> | null = null;
+
+function readStamp(msg: Extract<ToWorker, { type: 'read-stamp' }>) {
+  const started = performance.now(), { source } = msg, region = stampRegion(msg.place);
+  let part: RGBImage;
+  if ('card' in source) {
+    zoneCtx = context(zoneCtx, region.width, region.height);
+    zoneCtx.drawImage(source.card, -region.x, -region.y, STAMP_CARD.width, STAMP_CARD.height);
+    source.card.close();
+    part = rgbFromRGBA(zoneCtx.getImageData(0, 0, region.width, region.height).data, region.width, region.height);
+  } else {
+    if (!capture || capture.id !== source.captureId) throw new Error('Capture was released');
+    part = warpRegion(capture.image, source.quad, STAMP_CARD.width, STAMP_CARD.height, region);
+  }
+  readStampPart ??= stampReader(manifest!.stamp!);
+  const { score, edition } = readStampPart(part), ms = Math.round(performance.now() - started);
+  debug('stamp', { place: msg.place, score: +score.toFixed(3), edition, ms });
+  post({ type: 'printing-read', requestId: msg.requestId, reading: { code: null, language: null, edition }, ms });
+}
+
+async function readPixels(zone: RGBImage, codes: string[]): Promise<PrintingReading> {
+  const session = await printingReader();
+  const { code, language, edition } = await readPrinting(async (column, rows) => {
+    const input = new ort.Tensor('float32', stripTensor(zone, column, rows), [rows.length, 3, INPUT.height, INPUT.width]);
+    const out = (await session.run({ [session.inputNames[0]]: input }))[session.outputNames[0]];
+    const [, steps, classes] = out.dims, data = (out.data as Float32Array).map((p) => Math.log(Math.max(p, 1e-7)));
+    return rows.map((_, i) => ({ data: data.subarray(i * steps * classes, (i + 1) * steps * classes), steps, classes }));
+  }, manifest!.printing!.characters, codes);
+  return { code, language, edition };
 }
 
 async function encodeCapture(msg: Extract<ToWorker, { type: 'encode-capture' }>) {
@@ -370,6 +480,8 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
       else if (msg.type === 'crop') await displayCrop(msg);
       else if (msg.type === 'embed') await embedSaved(msg);
       else if (msg.type === 'extract') await extract(msg);
+      else if (msg.type === 'read-printing') await readZone(msg);
+      else if (msg.type === 'read-stamp') readStamp(msg);
       else if (msg.type === 'fingerprint') {
         try {
           const ctx = context(null, msg.bitmap.width, msg.bitmap.height);
@@ -383,7 +495,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
       else if (msg.type === 'encode-capture') await encodeCapture(msg);
     } catch (err) {
       const tag = msg.type === 'recognize' ? { captureId: msg.captureId, instanceId: msg.instanceId, revision: msg.revision }
-        : msg.type === 'detect' ? { captureId: msg.captureId } : msg.type === 'crop' || msg.type === 'embed' || msg.type === 'extract' || msg.type === 'fingerprint' || msg.type === 'encode-capture' ? { requestId: msg.requestId } : {};
+        : msg.type === 'detect' ? { captureId: msg.captureId } : msg.type === 'crop' || msg.type === 'embed' || msg.type === 'extract' || msg.type === 'read-printing' || msg.type === 'read-stamp' || msg.type === 'fingerprint' || msg.type === 'encode-capture' ? { requestId: msg.requestId } : {};
       post({ type: 'error', ...tag, message: (err as Error).message ?? String(err) });
     }
   });

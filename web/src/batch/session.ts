@@ -6,7 +6,9 @@
 // are picked up again on the next boot. Nothing capture-sized is kept between pages.
 import type { Catalog } from '../recognition/catalog';
 import type { Hit } from '../recognition/gallery';
-import { decideMatch, type MatchThresholds } from '../recognition/policy';
+import { applyPrinting, decideMatch, printingCodes, stampPlace, type MatchThresholds } from '../recognition/policy';
+import type { PrintingReading } from '../recognition/printing';
+import type { StampPlace } from '../recognition/stamp';
 import { summarizeValue, type ValueSettings } from '../recognition/value';
 import type { PriceService } from '../prices/service';
 import type { Quality } from '../inference/protocol';
@@ -30,6 +32,7 @@ export interface ExtractedCard {
   canonical: Blob;
   display: Blob;
   thumb: Blob;
+  zone?: Blob;
   quality: Quality;
 }
 
@@ -37,7 +40,12 @@ export interface ExtractedCard {
 export interface BatchBackend {
   fingerprint?(canonical: Blob): Promise<string>;
   detect(captureId: number, bitmap: ImageBitmap): Promise<Detected>;
-  extract(captureId: number, quad: Quad): Promise<ExtractedCard>;
+  /** `zone`: also keep the set-code line in full detail. */
+  extract(captureId: number, quad: Quad, zone: boolean): Promise<ExtractedCard>;
+  /** Set code and edition from a stored zone, among these catalog codes. */
+  readPrinting?(zone: Blob, codes: string[]): Promise<PrintingReading | null>;
+  /** 1st Edition stamp on a stored display crop. */
+  readStamp?(display: Blob, place: StampPlace): Promise<PrintingReading | null>;
   /** Free the capture (and the worker's capture-sized buffer). */
   release(captureId: number): void;
   /** Embed + search a stored canonical crop within these games' gallery rows (null: all). */
@@ -260,9 +268,9 @@ export class BatchSession {
         const number = i + 1;
         const base: SavedCard = { number, identity: null, name: null, cardId: null, state: 'queued', languageAssumed: false, checkedByUser: false, value: null, thumb: null };
         try {
-          const crops = await this.backend.extract(captureId, quads[i]);
+          const crops = await this.backend.extract(captureId, quads[i], this.options.games?.()?.includes('yugioh') ?? true);
           if (crops.appearance) appearance.push(crops.appearance);
-          const stored = await this.store.putCrops(pageKey, number, { canonical: crops.canonical, display: crops.display });
+          const stored = await this.store.putCrops(pageKey, number, { canonical: crops.canonical, display: crops.display, ...(crops.zone ? { zone: crops.zone } : {}) });
           const thumb = await this.store.thumbUrl(crops.thumb);
           if (!stored) failed++;
           cards.push(stored ? { ...base, thumb, hasCrop: true, quality: crops.quality, queued: this.token() }
@@ -427,7 +435,17 @@ export class BatchSession {
     } finally {
       clearTimeout(timer);
     }
-    const decision = decideMatch(hits, this.options.catalog, { preferredLanguage: this.options.preferredLanguage(), languageFromSetting: true, thresholds: this.options.thresholds });
+    let decision = decideMatch(hits, this.options.catalog, { preferredLanguage: this.options.preferredLanguage(), languageFromSetting: true, thresholds: this.options.thresholds });
+    const codes = crops.zone ? printingCodes(hits, this.options.catalog) : [], place = crops.display ? stampPlace(decision, this.options.catalog) : null;
+    const read = codes.length ? this.backend.readPrinting?.(crops.zone!, codes) : place ? this.backend.readStamp?.(crops.display!, place) : undefined;
+    if (read) {
+      // Bounded and optional: without a reading the printing stays open.
+      let readTimer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<null>((resolve) => { readTimer = setTimeout(() => resolve(null), this.options.cardTimeoutMs ?? 60000); });
+      const reading = await Promise.race([read.catch(() => null), late]);
+      clearTimeout(readTimer);
+      if (reading) decision = applyPrinting(decision, hits, reading, this.options.catalog, this.options.preferredLanguage());
+    }
     const reason = attentionReason(decision, card.quality ?? null);
     let value = null;
     if (decision.kind === 'matched') {

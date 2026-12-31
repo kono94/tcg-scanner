@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { holdings, scanAmountIn, totals, withCurrentPrices, type SavedPage } from '../src/collection/store';
+import { holdings, potentialAmount, savedNeedsUser, scanAmountIn, totals, withCurrentPrices, type SavedPage } from '../src/collection/store';
 import type { PriceService } from '../src/prices/service';
 import type { Quote } from '../src/recognition/value';
 
@@ -43,5 +43,18 @@ describe('collection prices', () => {
     const [p] = await withCurrentPrices([saved], service({}, 'USD'));
     expect(p.cards[0].current?.preferred).toBeNull();
     expect(totals([p]).unpriced).toBe(1);
+  });
+
+  it('finds what cards saved earlier could be worth, until the user names the finish', async () => {
+    const card = (number: number, extra: Partial<SavedPage['cards'][number]> = {}): SavedPage['cards'][number] => ({ number, identity: 'pokemon:de:x', name: 'X', cardId: 'x',
+      state: 'confirmed', languageAssumed: false, checkedByUser: false, versions: ['pokemon:de:x'], preferredId: 'pokemon:de:x', checkVariant: false, value: null, thumb: null, ...extra });
+    const quote: Quote = { ...q(2, 'EUR'), finish: 'Unlimited', finishes: [{ finish: '1st Edition', amount: 90 }] };
+    const [p] = await withCurrentPrices([page([card(1), card(2, { finish: '1st Edition', checkedByUser: true }), card(3, { finish: 'Unlimited', checkedByUser: true })])], service({ 'pokemon:de:x': quote }, 'EUR'));
+    expect(p.cards[0].current).toMatchObject({ preferred: 2, potential: { finish: '1st Edition', amount: 90 }, potentialMatters: true, finishes: ['Unlimited', '1st Edition'] });
+    expect(p.cards.map(savedNeedsUser)).toEqual([true, false, false]);
+    expect(p.cards.map(potentialAmount)).toEqual([90, 90, 2]);
+    // An open card counts with its upper bound, a chosen finish with its own price.
+    expect(totals([p])).toMatchObject({ confirmed: 92, provisionalHigh: 90 });
+    expect(holdings([p]).map((h) => h.id)).toEqual(['pokemon:de:x#1st Edition', 'pokemon:de:x']);
   });
 });

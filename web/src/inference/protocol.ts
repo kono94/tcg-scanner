@@ -1,6 +1,8 @@
 // Typed messages between the UI thread and the inference worker.
 // Every job carries its capture ID (and instance revision) so obsolete results can be dropped.
 import type { Hit } from '../recognition/gallery';
+import type { PrintingReading } from '../recognition/printing';
+import type { StampPlace, StampTemplate } from '../recognition/stamp';
 import type { Quad } from '../vision/image';
 import type { OrientedBox } from '../vision/quad';
 
@@ -21,6 +23,10 @@ export interface BundleManifest {
   /** YOLO-pose card-corner detector: box + 4 corner keypoints. `fp16` as for the encoder. */
   detector: { path: string; size: number; pad_value: number; conf: number; iou: number; weights_origin: string; kind: 'pose'; fp16?: ModelVariant };
   gallery: { path: string; rows: number; dimension: number; dtype: string };
+  /** Reads set code and edition (Yu-Gi-Oh!); loaded on first use. Absent: printings stay open. */
+  printing?: ModelVariant & { characters: string[] };
+  /** 1st Edition stamp of old Pokémon cards. Absent: their edition stays open. */
+  stamp?: StampTemplate;
   /** Games with gallery rows in this bundle. */
   games?: string[];
   /** Official logo per game for the game picker; `monochromeDark`: black artwork, inverted on dark backgrounds. */
@@ -45,7 +51,11 @@ export type ToWorker =
   | { type: 'embed'; requestId: number; bitmap: ImageBitmap; games: string[] | null }
   | { type: 'fingerprint'; requestId: number; bitmap: ImageBitmap }
   /** Batch mode: straightened crops of one card from the held capture, encoded for storage. */
-  | { type: 'extract'; requestId: number; captureId: number; quad: Quad; display: { width: number; height: number }; thumb: { width: number; height: number } }
+  | { type: 'extract'; requestId: number; captureId: number; quad: Quad; display: { width: number; height: number }; thumb: { width: number; height: number }; zone: boolean }
+  /** Read set code and edition among these catalog codes: from the held capture, a stored zone or a photo of one card. */
+  | { type: 'read-printing'; requestId: number; source: { captureId: number; quad: Quad } | { zone: ImageBitmap } | { photo: ImageBitmap }; codes: string[] }
+  /** Look for the 1st Edition stamp: in the held capture or on a stored display crop. Answered by `printing-read`. */
+  | { type: 'read-stamp'; requestId: number; source: { captureId: number; quad: Quad } | { card: ImageBitmap }; place: StampPlace }
   /** Dev only: the held capture as JPEG (training uploads). */
   | { type: 'encode-capture'; requestId: number; captureId: number; quality: number };
 
@@ -67,8 +77,9 @@ export type FromWorker =
   | { type: 'provider-fallback'; provider: Provider; reason: string }
   | { type: 'cropped'; requestId: number; bitmap: ImageBitmap }
   | { type: 'searched'; requestId: number; hits: Hit[] }
-  /** canonical: PNG (exact encoder-contract pixels); display/thumb: JPEG. */
-  | { type: 'extracted'; requestId: number; canonical: Blob; display: Blob; thumb: Blob; quality: Quality; appearance: string }
+  /** canonical: PNG (exact encoder-contract pixels); display/thumb/zone (set code and edition line in full detail): JPEG. */
+  | { type: 'extracted'; requestId: number; canonical: Blob; display: Blob; thumb: Blob; zone?: Blob; quality: Quality; appearance: string }
+  | { type: 'printing-read'; requestId: number; reading: PrintingReading | null; ms: number }
   | { type: 'fingerprinted'; requestId: number; appearance: string }
   | { type: 'encoded'; requestId: number; blob: Blob }
   | { type: 'debug'; stage: string; data: Record<string, unknown> }

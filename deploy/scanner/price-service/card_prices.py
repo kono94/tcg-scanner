@@ -7,7 +7,7 @@ scripts/release/update_prices.py import it, so bundled and served prices are com
 Sources, one download run every seven days:
   * Cardmarket's public price guide files (EUR, one price per product for all languages)
   * TCGCSV's TCGplayer prices (USD), one file per set
-  * YGOPRODeck set prices (USD) for Yu-Gi-Oh! printings
+  * YGOPRODeck set prices (USD) for Yu-Gi-Oh! printings TCGplayer does not price
   * the ECB USD/EUR reference rate via frankfurter.dev
 A source that fails keeps its last good values and date until the next run.
 
@@ -45,11 +45,12 @@ TCGCSV = 'https://tcgcsv.com'
 YGOPRODECK = 'https://db.ygoprodeck.com/api/v7/cardinfo.php'
 FX = 'https://api.frankfurter.dev/v1/latest?from=USD&to=EUR'
 
-# TCGplayer finishes in the order that decides which one represents a card.
-TCGPLAYER_FINISHES = ('Normal', 'Holofoil', 'Foil', 'Reverse Holofoil', '1st Edition Holofoil', '1st Edition',
-                      'Unlimited Holofoil', 'Unlimited')
+# TCGplayer finishes and editions in the order that decides which one represents a card. A 1st Edition
+# comes last: it is assumed only where nothing else is priced.
+TCGPLAYER_FINISHES = ('Normal', 'Holofoil', 'Foil', 'Unlimited', 'Unlimited Holofoil', 'Reverse Holofoil', 'Limited',
+                      '1st Edition', '1st Edition Holofoil')
 MARKETS = {
-    'USD': 'TCGplayer (market price via TCGCSV; Yu-Gi-Oh!: YGOPRODeck set prices)',
+    'USD': 'TCGplayer (market price via TCGCSV; Yu-Gi-Oh! also YGOPRODeck set prices)',
     'EUR': 'Cardmarket (30-day average, one price for all languages)',
 }
 HISTORY_SHARDS = 512
@@ -121,10 +122,11 @@ def printing_id(card_set: dict) -> str | None:
 
 
 # --- sources ---------------------------------------------------------------------------------
-# A fetcher returns {'date', 'values': {product id: [cents, field] or [cents, field, 7-day average]}}.
+# A fetcher returns {'date', 'values': {product id: [cents, field] or [cents, field, 7-day average]}}, and
+# optionally 'finishes': {product id: {finish: cents}} for products sold in several finishes or editions.
 
-def pick_cardmarket(product: dict, foil: str) -> list | None:
-    for field, week in (('avg30', 'avg7'), ('trend', 'avg7'), (f'avg30-{foil}', f'avg7-{foil}'), (f'trend-{foil}', f'avg7-{foil}')):
+def pick_cardmarket(product: dict, foil: str | None) -> list | None:
+    for field, week in (('avg30', 'avg7'), ('trend', 'avg7'), *(((f'avg30-{foil}', f'avg7-{foil}'), (f'trend-{foil}', f'avg7-{foil}')) if foil else ())):
         amount = cents(product.get(field))
         if amount is not None:
             avg7 = cents(product.get(week))
@@ -132,28 +134,38 @@ def pick_cardmarket(product: dict, foil: str) -> list | None:
     return None
 
 
-def fetch_cardmarket(game: int, singles: int, foil: str) -> dict:
+def fetch_cardmarket(game: int, singles: int, foil: str | None) -> dict:
+    """`foil`: suffix of the foil columns; None where Cardmarket does not say what they stand for (Yu-Gi-Oh!)."""
     guide = get_json(CARDMARKET.format(game))
-    values = {}
+    values, finishes = {}, {}
     for product in guide['priceGuides']:
         if product.get('idCategory') == singles and (picked := pick_cardmarket(product, foil)):
-            values[str(product['idProduct'])] = picked
-    return {'date': guide['createdAt'][:10], 'values': values}
+            key = str(product['idProduct'])
+            values[key] = picked
+            amount = foil and (cents(product.get(f'avg30-{foil}')) or cents(product.get(f'trend-{foil}')))
+            if amount and not picked[1].endswith(f'-{foil}'):
+                finishes[key] = {'foil': amount}
+    return {'date': guide['createdAt'][:10], 'values': values, 'finishes': finishes}
+
+
+def finish_rank(finish: str) -> int:
+    return TCGPLAYER_FINISHES.index(finish) if finish in TCGPLAYER_FINISHES else len(TCGPLAYER_FINISHES)
+
+
+def tcgplayer_finishes(rows: list[dict]) -> dict[str, dict[str, int]]:
+    """Every priced finish or edition per product, the one that represents the product first."""
+    products: dict[str, dict[str, int]] = {}
+    for row in rows:
+        amount = cents(row.get('marketPrice'))
+        if amount is not None:
+            products.setdefault(str(row['productId']), {})[row.get('subTypeName') or 'Normal'] = amount
+    return {key: dict(sorted(found.items(), key=lambda f: finish_rank(f[0]))) for key, found in products.items()}
 
 
 def pick_tcgplayer(rows: list[dict]) -> dict[str, list]:
     """One price per product: the first finish in TCGPLAYER_FINISHES that has a market price."""
-    best: dict[str, tuple[int, list]] = {}
-    for row in rows:
-        amount = cents(row.get('marketPrice'))
-        if amount is None:
-            continue
-        finish = row.get('subTypeName') or 'Normal'
-        rank = TCGPLAYER_FINISHES.index(finish) if finish in TCGPLAYER_FINISHES else len(TCGPLAYER_FINISHES)
-        key = str(row['productId'])
-        if key not in best or rank < best[key][0]:
-            best[key] = (rank, [amount, finish])
-    return {key: value for key, (_rank, value) in best.items()}
+    return {key: [amount, finish] for key, found in tcgplayer_finishes(rows).items()
+            for finish, amount in [next(iter(found.items()))]}
 
 
 def fetch_tcgplayer(category: int) -> dict:
@@ -162,7 +174,8 @@ def fetch_tcgplayer(category: int) -> dict:
     for group in get_json(f'{TCGCSV}/tcgplayer/{category}/groups')['results']:
         time.sleep(0.1)  # requested by TCGCSV's usage guidelines
         rows += get_json(f"{TCGCSV}/tcgplayer/{category}/{group['groupId']}/prices")['results']
-    return {'date': updated[:10], 'values': pick_tcgplayer(rows)}
+    return {'date': updated[:10], 'values': pick_tcgplayer(rows),
+            'finishes': {key: found for key, found in tcgplayer_finishes(rows).items() if len(found) > 1}}
 
 
 def fetch_ygoprodeck() -> dict:
@@ -184,8 +197,10 @@ def fetch_fx() -> dict:
 SOURCES = {
     'cardmarket-pokemon': ('EUR', 'cardmarket', lambda: fetch_cardmarket(6, 51, 'holo')),
     'cardmarket-onepiece': ('EUR', 'cardmarket', lambda: fetch_cardmarket(18, 1621, 'foil')),
+    'cardmarket-yugioh': ('EUR', 'cardmarket', lambda: fetch_cardmarket(3, 5, None)),
     'tcgplayer-pokemon': ('USD', 'tcgplayer', lambda: fetch_tcgplayer(3)),
     'tcgplayer-onepiece': ('USD', 'tcgplayer', lambda: fetch_tcgplayer(68)),
+    'tcgplayer-yugioh': ('USD', 'tcgplayer', lambda: fetch_tcgplayer(2)),
     'ygoprodeck': ('USD', 'ygoprodeck', fetch_ygoprodeck),
 }
 FETCHERS = {**{name: spec[2] for name, spec in SOURCES.items()}, 'fx': fetch_fx}
@@ -216,7 +231,8 @@ def compose(price_map: dict, sources: dict[str, dict]) -> dict:
     """The snapshot the app reads: one block per market, keyed by catalog identity.
 
     A version priced in only one market gets an estimate in the other at the recorded exchange
-    rate, marked `converted`. Identities without any price stay absent.
+    rate, marked `converted`. Identities without any price stay absent. `finish` and `finishes` name
+    the finish or edition the amount stands for and the other ones, when a card is sold in several.
     """
     fx = sources.get('fx')
     if not fx:
@@ -244,6 +260,7 @@ def compose(price_map: dict, sources: dict[str, dict]) -> dict:
                 target[identity] = {'amount': round(quote['amount'] * factor, 2), 'basis': quote['basis'],
                                     'converted': {'from': origin, 'rate': round(factor, 5), 'date': fx['date'],
                                                   'source': 'ECB reference rate via frankfurter.dev'}}
+    add_finishes(markets, price_map, sources, rate)
     dates = [sources[name]['date'] for name in SOURCES if sources.get(name)]
     return {
         'schema_version': 2, 'snapshot_date': max(dates) if dates else None,
@@ -251,6 +268,51 @@ def compose(price_map: dict, sources: dict[str, dict]) -> dict:
         'condition': 'not modelled (market aggregate)',
         'markets': markets,
     }
+
+
+def shadowless_finishes(price_map: dict, source: dict | None) -> dict[str, dict[str, int]]:
+    """English Base Set identity -> prices of its 1st Edition and Shadowless prints, a product of their own."""
+    result = {}
+    for identity, product in price_map['products'].get('tcgplayer-pokemon-shadowless', {}).items():
+        value = (source or {}).get('values', {}).get(str(product))
+        found = (source or {}).get('finishes', {}).get(str(product)) or ({value[1]: value[0]} if value else {})
+        result[identity] = {'1st Edition' if finish.startswith('1st') else 'Shadowless': amount for finish, amount in found.items()}
+    return result
+
+
+def add_finishes(markets: dict, price_map: dict, sources: dict[str, dict], rate: float) -> None:
+    """The other finishes and editions of each priced card, from the ones TCGplayer lists.
+
+    TCGplayer lists English cards only; a German Pokemon card takes the finishes and prices of the same
+    English card. Cardmarket has one foil price per product and no editions, so everything
+    else is converted.
+    """
+    usd, eur = markets['USD']['quotes'], markets['EUR']['quotes']
+    shadowless = shadowless_finishes(price_map, sources.get('tcgplayer-pokemon'))
+    for game in ('pokemon', 'onepiece', 'yugioh'):
+        products = price_map['products'].get(f'tcgplayer-{game}', {})
+        listed = (sources.get(f'tcgplayer-{game}') or {}).get('finishes', {})
+        cardmarket = price_map['products'].get(f'cardmarket-{game}', {})
+        foils = (sources.get(f'cardmarket-{game}') or {}).get('finishes', {})
+        for identity in {*products, *cardmarket}:
+            english = identity.replace('pokemon:de:', 'pokemon:en:', 1)
+            found = listed.get(str(products.get(identity, products.get(english))))
+            if shadowless.get(identity) and identity in usd:
+                own = usd[identity]
+                name = own['basis'].split(':')[1] if own['basis'].startswith('tcgplayer:') else 'Unlimited'
+                found = {**(found or {name: 0}), **shadowless[identity]}
+            if not found:
+                continue
+            base, *others = found
+            foil = foils.get(str(cardmarket.get(identity)), {}).get('foil')
+            if identity in usd:
+                usd[identity]['finish'] = base
+                usd[identity]['finishes'] = {f: {'amount': found[f] / 100} for f in others}
+            if identity in eur:
+                eur[identity]['finish'] = base
+                eur[identity]['finishes'] = {
+                    f: {'amount': foil / 100} if foil and f in ('Reverse Holofoil', 'Foil')
+                    else {'amount': round(found[f] / 100 * rate, 2), 'converted': True} for f in others}
 
 
 def load_sources(sources_dir: Path) -> dict[str, dict]:

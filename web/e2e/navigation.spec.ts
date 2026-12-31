@@ -72,8 +72,10 @@ test('installed app: bottom tabs instead of the Home link, Back returns Home', a
   await expect(tabs.getByRole('button', { name: 'Collection' })).toHaveAttribute('aria-current', 'page');
   await pageRow(page).click();
   // The tab bar stays above the screen's content.
-  const bar = await tabs.boundingBox(), screen = await page.locator('.screen.collection').boundingBox();
-  expect(screen!.y + screen!.height).toBeLessThanOrEqual(bar!.y + 1);
+  await expect(async () => { // measured again when the screen is redrawn in between
+    const bar = await tabs.boundingBox(), screen = await page.locator('.screen.collection').boundingBox();
+    expect(screen!.y + screen!.height).toBeLessThanOrEqual(bar!.y + 1);
+  }).toPass({ timeout: 5000 });
   if (shots) await page.screenshot({ path: `${shots}/nav-collection.png` });
   await tabs.getByRole('button', { name: 'Settings' }).click();
   await expect(page.locator('.screen.settings')).toBeVisible();

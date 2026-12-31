@@ -1,5 +1,6 @@
 // DOM rendering for the Darkroom scanner. Consumes immutable state snapshots; holds no
 // recognition logic. Semantic states drive classes; text never relies on color alone.
+import type { PrintingReading } from '../recognition/printing';
 import type { MockVideo } from '../camera/source';
 import type { CyclePhase } from '../capture/cycle';
 import type { StabilityState } from '../capture/stability';
@@ -9,14 +10,14 @@ import { Catalog, gameName, isArtwork, languageName, versionsOf, type CatalogCar
 import type { Hit } from '../recognition/gallery';
 import { candidates, displayCard, dominantGame, type Candidate, type MatchResult } from '../recognition/policy';
 import type { Holding, PriceSeries, ValueSeries } from '../prices/history';
-import { formatMoney, formatQuote, formatRange, type ValueSummary } from '../recognition/value';
+import { finishName, finishOfEdition, formatMoney, formatQuote, formatRange, type ValueSummary, type VersionPrice } from '../recognition/value';
 import { priceHistoryBlock, trendText, valueHistoryBlock } from './price-chart';
 import { pageCounts, type AttentionReason, type CardInstance, type PageState } from '../session/page';
 import type { Quad } from '../vision/image';
 import { bracketPath, centroid, mapQuad, PREVIEW_ZOOM, quadMatrix3d, rectQuad, zoomedFit, type ContainFit } from './geometry';
 import type { Geometry, Presenter } from './presenter';
 import type { Settings } from './settings';
-import { holdings, languageMatters, pricedId, savedNeedsUser, savedValue, scanAmountIn, totals, type SavedCard, type SavedPage, type ScanSession, type Totals } from '../collection/store';
+import { holdings, languageMatters, needsUserFirst, potentialAmount, pricedId, savedFinish, savedNeedsUser, savedValue, scanAmountIn, totals, type SavedCard, type SavedPage, type ScanSession, type Totals } from '../collection/store';
 import type { BatchStatus } from '../batch/session';
 import { confirmDialog, promptDialog } from './dialog';
 import type { InstallHint } from './install';
@@ -88,7 +89,7 @@ export interface CollectionState {
   /** Binders (grouped by binder and page) or every card sorted by value. */
   view: 'binders' | 'cards';
   /** All-cards view: every card, or only those that still need a check. */
-  filter: 'all' | 'check';
+  filter: 'all' | 'check' | 'potential';
   usdToEur: number | null;
   /** A saved card opened for checking again. */
   card: {
@@ -101,6 +102,8 @@ export interface CollectionState {
     results: CatalogCard[];
     /** Candidate tapped for a closer look before using it. */
     pick: string | null;
+    /** Reading a close-up photo of this card, and what came of it. */
+    closeUp?: 'reading' | 'read' | 'unread';
   } | null;
   /** Bumped on every change so the screen redraws. */
   rev: number;
@@ -122,6 +125,8 @@ export interface Handlers {
   compare(family: string | null): void;
   step(delta: number): void;
   choose(id: string, identity: string, languageConfirmed: boolean, advance: boolean): void;
+  /** Finish or edition of the shown version. */
+  chooseFinish(id: string, finish: string): void;
   chooseNone(id: string): void;
   expand(on: boolean): void;
   retry(id: string): void;
@@ -138,6 +143,9 @@ export interface Handlers {
   savedSearch(query: string): void;
   /** null: not in the catalog. */
   savedChoose(identity: string | null, languageConfirmed: boolean): void;
+  savedChooseFinish(finish: string): void;
+  /** A closer photo of the open saved card, to read its set code and edition. */
+  savedCloseUp(photo: File): void;
   nextPage(): void;
   save(): void;
   /** Batch mode: open the review of the batch, go back to scanning, or close the batch. */
@@ -210,6 +218,50 @@ function printingPicker(printings: readonly CatalogCard[], chosen: string | null
   sel.onchange = () => { if (sel.value) pick(sel.value); };
   l.append(sel);
   return l;
+}
+
+/** Finish and edition choice; the first one is what the price assumes until one is chosen. */
+function finishPicker(finishes: readonly string[], chosen: string | undefined, pick: (finish: string) => void): HTMLElement {
+  const wrap = el('div', 'finishes');
+  wrap.append(el('div', 'k', chosen ? 'Version' : `Which version? ${finishName(finishes[0])} assumed`));
+  const chips = el('div', 'chips');
+  for (const f of finishes) {
+    const b = el('button', chosen === f ? 'on' : '', finishName(f));
+    b.setAttribute('aria-pressed', String(chosen === f));
+    b.onclick = () => pick(f);
+    chips.append(b);
+  }
+  wrap.append(chips);
+  return wrap;
+}
+
+/** What makes a version different from the shown card, e.g. "1st Edition", "German" or "LOB-EN001 · Ultra Rare". */
+function versionText(card: CatalogCard | undefined, finish: string | null, shown: CatalogCard | undefined): string {
+  const other = !card || card.id === shown?.id ? [] : shown && !isArtwork(shown) && card.cardId === shown.cardId && card.language !== shown.language ? [languageName(card.language)]
+    : [card.cardId, card.finish].filter((t) => t && t !== 'unknown');
+  return [...other, ...(finish ? [finishName(finish)] : [])].join(' · ') || 'another version';
+}
+
+/** "Up to €80 if 1st Edition": what the card is worth if the best version not ruled out is the right one. */
+function potentialText(p: VersionPrice, currency: string, catalog: Catalog, shownId: string | null | undefined): string {
+  const text = versionText(catalog.get(p.id), p.finish, shownId ? catalog.get(shownId) : undefined);
+  return `Up to ${formatMoney(p.amount, currency, p.converted)} if ${text}`;
+}
+
+/** What the scanner read on the card, e.g. "Read on the card: STON-DE014 · German · 1st Edition". */
+function readingText(r: PrintingReading | undefined): string | null {
+  if (!r?.code && !r?.edition) return null;
+  if (!r.code && r.edition === 'Unlimited') return 'Read on the card: no 1st Edition mark';
+  return `Read on the card: ${[r.code, r.language && languageName(r.language), r.edition && finishName(r.edition)].filter(Boolean).join(' · ')}`;
+}
+
+/** What the shown price does not tell apart although it was read on the card; null when it fits. */
+function priceBasisText(r: PrintingReading | undefined, finishes: readonly string[], price: { currency: string; converted: boolean } | null): string | null {
+  if (!r || !price) return null;
+  const notes = [];
+  if (r.edition && r.edition !== 'Unlimited' && !finishOfEdition(finishes, r.edition)) notes.push(`No separate ${finishName(r.edition)} price is known, so this is the general price.`);
+  if (r.language && r.language !== 'en') notes.push(price.currency === 'EUR' && !price.converted ? 'Cardmarket has one price for all languages.' : 'US price of the English card.');
+  return notes.join(' ') || null;
 }
 
 const GAME_ORDER = ['pokemon', 'onepiece', 'yugioh'];
@@ -1274,6 +1326,7 @@ export class View {
     select(adv, 'GPU inference (reload to apply)', 'preferWebGPU', [[true, 'WebGPU if available'], [false, 'WASM only']]);
     select(adv, 'Diagnostics', 'diagnostics', [[false, 'Off'], [true, 'On']]);
     select(adv, 'Share scans to improve recognition', 'saveCaptures', [[true, 'On'], [false, 'Off']]);
+    select(adv, 'High-resolution photos (experimental): reads small print better, slower', 'photoCapture', [[false, 'Off'], [true, 'On']]);
     adv.append(el('div', 'k', 'When on, photos of scans with cards and your corrections are sent to the scanner server to train future versions.'));
     adv.append(el('div', 'k', `Runtime: ${s.runtime.provider ?? s.runtime.detail}${s.runtime.fallbackReason ? ` (${s.runtime.fallbackReason})` : ''} · bundle ${s.manifest.version}`));
     sheet.append(adv);
@@ -1347,7 +1400,8 @@ export class View {
       const entries = pages.flatMap((p) => p.cards.map((c) => ({ p, c })));
       const check = entries.filter(({ c }) => savedNeedsUser(c));
       const chips = el('div', 'chips');
-      for (const [filter, label] of [['all', `All · ${entries.length}`], ['check', `Needs a check · ${check.length}`]] as const) {
+      const open = entries.filter(({ c }) => savedValue(c)?.potential);
+      for (const [filter, label] of [['all', `All · ${entries.length}`], ['check', `Needs a check · ${check.length}`], ['potential', `Could be worth more · ${open.length}`]] as const) {
         const b = el('button', s.collection.filter === filter ? 'on' : '', label);
         b.setAttribute('aria-pressed', String(s.collection.filter === filter));
         b.onclick = () => this.handlers.collectionView('cards', filter);
@@ -1355,7 +1409,9 @@ export class View {
       }
       wrap.append(chips);
       const amount = (c: SavedCard) => { const v = savedValue(c); return v ? v.preferred ?? v.high ?? v.low ?? -1 : -1; };
-      const shown = (s.collection.filter === 'check' ? check : entries).sort((a, b) => amount(b.c) - amount(a.c));
+      // Cards with an open version are listed by what they could be worth.
+      const by = s.collection.filter === 'all' ? amount : potentialAmount;
+      const shown = (s.collection.filter === 'check' ? check : s.collection.filter === 'potential' ? open : entries).sort((a, b) => by(b.c) - by(a.c));
       const list = el('div', 'clist');
       for (const { p, c } of shown) {
         const where = `${binderName(p.sessionId)} · page ${p.pageNumber}` + (savedNeedsUser(c) && c.name ? ` · ${savedLabel(c)}` : '');
@@ -1433,7 +1489,9 @@ export class View {
     info.append(el('div', 'cn2', c.name ?? savedLabel(c)), k);
     row.append(info);
     const v = savedValue(c);
-    const cv = el('div', 'cv', !v ? (c.identity ? 'unknown' : '—') : v.preferred !== null ? formatMoney(v.preferred, v.currency, v.converted) + (v.cue ? ' *' : '') : 'unknown');
+    const cv = el('div', 'cv', !v ? (c.identity ? 'unknown' : '—') : v.preferred !== null ? formatMoney(v.preferred, v.currency, v.converted) + (v.cue ? ' *' : '')
+      : v.cheapest != null ? `from ${formatMoney(v.cheapest, v.currency)}` : 'unknown');
+    if (v?.potential) cv.append(el('div', 'k', `up to ${formatMoney(v.potential.amount, v.currency, v.potential.converted)}`));
     // Scan-time value as history, in today's currency (exchange rate of the snapshot).
     const then = v && c.current ? scanAmountIn(c.value, v.currency, s.collection.usdToEur) : null;
     if (then !== null && v?.preferred != null && Math.abs(then - v.preferred) >= 0.01) {
@@ -1484,13 +1542,24 @@ export class View {
     } else {
       wrap.append(el('div', 'k', [`Page ${page.pageNumber} · card ${saved.number}`, saved.checkedByUser ? 'checked by you' : saved.identity ? 'matched by the scanner' : savedLabel(saved),
         saved.languageAssumed ? `${languageName(s.settings.preferredLanguage)} assumed` : ''].filter(Boolean).join(' · ')));
+      const read = readingText(saved.reading);
+      if (read) wrap.append(el('div', 'k', read));
       const v = savedValue(saved);
       if (v?.preferred != null) {
         wrap.append(el('div', 'big', formatMoney(v.preferred, v.currency, v.converted)));
         const trend = trendText(v.preferred, v.avg7, v.currency);
         if (trend) wrap.append(el('div', 'k', trend));
+        const basis = priceBasisText(saved.reading, v.finishes ?? [], { currency: v.currency, converted: !!v.converted });
+        if (basis) wrap.append(el('div', 'k', basis));
+      } else if (v?.cheapest != null) {
+        wrap.append(el('div', 'big', `from ${formatMoney(v.cheapest, v.currency)}`), el('div', 'k', 'Cheapest version, until the printing is known'));
       }
-      const priced = pricedId(saved);
+      if (v?.potential) wrap.append(el('div', 'potential', potentialText(v.potential, v.currency, catalog, pricedId(saved))));
+      if (v?.finishes?.length) wrap.append(finishPicker(v.finishes, savedFinish(saved), (f) => this.handlers.savedChooseFinish(f)));
+      const shownFinish = savedFinish(saved);
+      if (this.closeUpHelps(saved, current, catalog)) wrap.append(...this.closeUpButton(sc.closeUp));
+      else if (sc.closeUp === 'read') wrap.append(el('div', 'k', 'Close-up read.'));
+      const priced = shownFinish && shownFinish !== v?.finishes?.[0] ? null : pricedId(saved);
       if (priced) wrap.append(priceHistoryBlock(priced, this.handlers.priceHistory));
       // Versions of the current artwork: one tap (or pick) confirms the exact version.
       const family = current ? catalog.family(current.id) : [];
@@ -1588,7 +1657,7 @@ export class View {
       held.append(row);
       wrap.append(held);
     }
-    const need = cards.filter(({ c }) => savedNeedsUser(c));
+    const need = needsUserFirst(pages).map(({ page: p, card: c }) => ({ p, c }));
     const head = (text: string) => { const h = el('div', 'shead'); h.append(el('div', 'sn', text)); return h; };
     wrap.append(head(`Needs you · ${need.length}`));
     if (need.length) {
@@ -1624,6 +1693,34 @@ export class View {
     wrap.append(foot);
     wrap.append(el('p', 'note', 'Every page is already in the Collection. Cards still waiting keep being checked there.'));
     return wrap;
+  }
+
+  /** The set code or edition of a Yu-Gi-Oh! card is still open and a sharper picture could show it. */
+  private closeUpHelps(saved: SavedCard, current: CatalogCard | undefined, catalog: Catalog): boolean {
+    if (!current) return saved.state === 'needs-attention' && !!saved.hits?.length && catalog.get(saved.hits[0].identity)?.game === 'yugioh';
+    if (!catalog.family(current.id).some(isArtwork)) return false;
+    return (isArtwork(current) && !saved.reading?.code) || (!!savedValue(saved)?.finishes?.length && !savedFinish(saved));
+  }
+
+  private closeUpButton(state: 'reading' | 'read' | 'unread' | undefined): HTMLElement[] {
+    if (state === 'reading') {
+      const w = el('div', 'wait');
+      w.append(el('span', 'spin'), document.createTextNode('Reading the close-up…'));
+      return [w];
+    }
+    const input = el('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.setAttribute('capture', 'environment');
+    input.setAttribute('aria-label', 'Close-up photo');
+    input.hidden = true;
+    input.onchange = () => { const f = input.files?.[0]; if (f) this.handlers.savedCloseUp(f); };
+    const button = el('button', 'ghost', state ? 'Take another close-up' : 'Take a close-up');
+    button.onclick = () => input.click();
+    const row = el('div', 'actions');
+    row.append(button, input);
+    return [el('div', 'k', state === 'unread' ? 'The set code was not readable or belongs to another card. Hold closer and tilt the card until the glare is gone.'
+      : state === 'read' ? 'Set code read, the edition is still open.' : 'Fill the picture with the whole card, without glare, to read its set code and edition.'), row];
   }
 
   /** Catalog cards to tap: image, name and number. */
@@ -1698,11 +1795,18 @@ export class View {
     if (card.valueState === 'failed' || !v) return [el('div', 'wait', 'Price lookup failed. Value unknown.')];
     const pref = m.preferred;
     const block = el('div', 'val');
-    block.append(el('div', 'big', v.preferred ? formatQuote(v.preferred) : 'Value unknown'));
-    block.append(el('div', 'k', [pref ? languageName(pref.language) + (m.languageAssumed ? ' assumed' : '') : '', v.source && v.asOf ? `${v.source.split(' (')[0]}, ${v.asOf}` : ''].filter(Boolean).join(' · ')));
+    block.append(el('div', 'big', v.preferred ? formatQuote(v.preferred) : v.likely ? `from ${formatMoney(v.likely.amount, v.currency!, v.likely.converted)}` : 'Value unknown'));
+    if (v.potential) block.append(el('div', 'potential', potentialText(v.potential, v.currency!, catalog, pref?.id)));
+    const read = readingText(m.reading);
+    if (read) block.append(el('div', 'k', read));
+    const basis = priceBasisText(m.reading, v.finishes, v.preferred && { currency: v.preferred.currency, converted: !!v.preferred.converted });
+    if (basis) block.append(el('div', 'k', basis));
+    block.append(el('div', 'k', [!v.preferred && v.likely ? 'Cheapest version' : '', pref ? languageName(pref.language) + (m.languageAssumed ? ' assumed' : '') : '', v.source && v.asOf ? `${v.source.split(' (')[0]}, ${v.asOf}` : ''].filter(Boolean).join(' · ')));
     const trend = v.preferred && trendText(v.preferred.amount, v.preferred.avg7, v.preferred.currency);
     if (trend) block.append(el('div', 'k', trend));
-    if (pref) block.append(priceHistoryBlock(pref.id, this.handlers.priceHistory));
+    const finish = m.finish ?? finishOfEdition(v.finishes, m.reading?.edition);
+    if (v.finishes.length) block.append(finishPicker(v.finishes, finish, (f) => this.handlers.chooseFinish(card.id, f)));
+    if (pref && (!finish || finish === v.finishes[0])) block.append(priceHistoryBlock(pref.id, this.handlers.priceHistory));
     // Other versions only when they could change the value.
     if (v.plausible > 1 && (v.high === null || v.low !== v.high)) {
       const r2 = el('div', 'vrow');
@@ -1722,7 +1826,7 @@ export class View {
       if (v.cue?.kind === 'check-variant') {
         const alt = v.cue.alternative;
         text.innerHTML = `<b>Check variant.</b> `;
-        text.append(document.createTextNode(`The ${languageName(alt.language)} version is listed at ${formatMoney(v.cue.amount, v.currency ?? 'USD')}. Tap its language above if it is that one.`));
+        text.append(document.createTextNode(`${versionText(alt, v.cue.finish, pref ?? undefined)} is listed at ${formatMoney(v.cue.amount, v.currency ?? 'USD')}. Choose it if it is that one.`));
       } else if (v.cue?.kind === 'variant-unpriced') {
         text.innerHTML = `<b>Variant unpriced.</b> `;
         text.append(document.createTextNode(`The ${languageName(v.cue.alternative.language)} version has no price, so the upper bound is unknown.`));
@@ -1733,7 +1837,6 @@ export class View {
       box.append(text);
       block.append(box);
     }
-    void catalog;
     return [block];
   }
 
@@ -2057,7 +2160,7 @@ export class View {
       currency = v.currency ?? currency;
       const m = i.decision as MatchResult;
       if (!v.cue && !v.rangeIncomplete && !languageMatters(m.languageAssumed, v) && v.preferred) { confirmed += v.preferred.amount; confirmedN++; }
-      else { provN++; if (v.high === null) provOpen = true; else provHigh += v.high; if (!v.preferred) unpriced++; }
+      else { provN++; if (v.high === null) provOpen = true; else provHigh += Math.max(v.high, v.potential?.amount ?? 0); if (!v.preferred && !v.likely) unpriced++; }
     }
     const tot = el('div', 'tot');
     const cell = (label: string, value: string) => { const d = el('div'); d.append(el('div', 'k', label), el('div', 'tv', value)); return d; };
@@ -2078,7 +2181,7 @@ export class View {
       const line = i.state !== 'confirmed' ? stateLabel(i)
         : i.valueState === 'loading' ? 'Loading price'
           : !v ? 'Value unknown'
-            : v.cue?.kind === 'check-variant' ? `Check variant · ${formatRange(v)}`
+            : v.cue?.kind === 'check-variant' ? `Check variant · up to ${formatMoney(v.cue.amount, v.currency ?? 'USD')}`
               : v.rangeIncomplete ? `Incomplete · ${formatRange(v)}`
                 : v.preferred ? formatQuote(v.preferred) : 'Value unknown';
       const k = el('div', 'k', line);

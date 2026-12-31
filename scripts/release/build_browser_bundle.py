@@ -110,7 +110,7 @@ def load_enrolled(path: Path, encoder_sha256: str, dimension: int):
     """Gallery rows and catalog entries of an enrolled game (scripts/catalog/enroll_yugioh_gallery.py).
 
     Each artwork is a gallery row (`kind: artwork`, the printing left open); its family's printings are
-    catalog-only versions, priced from YGOPRODeck set prices. Embeddings must come from this bundle's fp32 encoder.
+    catalog-only versions, priced from TCGplayer, else YGOPRODeck set prices. Embeddings must come from this bundle's fp32 encoder.
     """
     import numpy as np
     meta = json.loads(path.read_text())
@@ -149,12 +149,17 @@ def build_price_map(cards: list[dict], products: dict[str, dict[str, int]]) -> d
         if game == 'yugioh':
             if 'kind' not in card:  # printings; an artwork has no price of its own
                 result['ygoprodeck'][identity] = identity
+                for source in ('cardmarket-yugioh', 'tcgplayer-yugioh'):
+                    if identity in products.get(source, {}):
+                        result[source][identity] = products[source][identity]
             continue
         # Cardmarket lists one product for all languages: German Pokemon use the English card's.
         english = f"pokemon:en:{card['cardId']}" if game == 'pokemon' and card['language'] == 'de' else identity
         for source, key in ((f'cardmarket-{game}', english), (f'tcgplayer-{game}', identity)):
             if key in products.get(source, {}):
                 result[source][identity] = products[source][key]
+    # Not a source of its own: names further prints of these cards (card_prices.shadowless_finishes).
+    result['tcgplayer-pokemon-shadowless'] = products.get('tcgplayer-pokemon-shadowless', {})
     return {'schema_version': 1, 'products': result}
 
 
@@ -222,6 +227,8 @@ def main():
     parser.add_argument('--no-backs', action='store_true', help='build without card-back gallery rows')
     parser.add_argument('--logos', type=Path, default=ROOT / 'datasets/sources/catalog/game-logos/manifest.json',
                         help='game logos for the game picker (scripts/catalog/acquire_game_logos.py); skipped when absent')
+    parser.add_argument('--printing-reader', type=Path, default=ROOT / 'models/printing-reader',
+                        help='set-code and edition reader (scripts/release/build_printing_reader.py); skipped when absent')
     parser.add_argument('--enrolled', type=Path, action='append', default=[],
                         help='enrolled gallery (e.g. <export>/enrolled/yugioh.json from scripts/catalog/enroll_yugioh_gallery.py); repeatable')
     args = parser.parse_args()
@@ -250,21 +257,30 @@ def main():
     german = {c['id']: c['name'] for c in json.loads(args.german_pokemon.resolve(strict=True).read_text())} if 'de' in languages else {}
     keep = [i for i, ident in enumerate(gallery['identities']) if ident.split(':')[1] in languages]
     gallery_ids = [gallery['identities'][i] for i in keep]
+    # Pokemon cards sharing one artwork across sets (scripts/catalog/link_pokemon_reprints.py).
+    reprints_path = args.dataset / 'recognition/pokemon_reprints.json'
+    reprints = {card: group[0] for group in json.loads(reprints_path.read_text())['groups'] for card in group} if reprints_path.exists() else {}
+    # Where each card carries the 1st Edition stamp (scripts/release/build_stamp_reader.py).
+    stamp_path = args.printing_reader / 'pokemon-stamp.json'
+    stamp = json.loads(stamp_path.read_text()) if stamp_path.exists() else None
     cards = []
     for k in keep:
         identity, ref = gallery['identities'][k], references[k]
         meta = json.loads((args.dataset / (ref['image'] + '.json')).read_text())['source_record']
         game, language, card_id = identity.split(':', 2)
+        marks = {'reprint': reprints[card_id]} if game == 'pokemon' and card_id in reprints else {}
+        if stamp and game == 'pokemon' and language == 'en' and card_id in stamp['cards']:
+            marks['stamp'] = stamp['cards'][card_id]
         if game == 'pokemon' and language == 'en' and card_id in german:
             # German printing: same artwork (shares the English reference image), no own gallery row.
             cards.append({'id': f'pokemon:de:{card_id}', 'game': game, 'language': 'de', 'cardId': card_id,
                           'name': german[card_id] or card_id, 'family': family_key(identity, aliases, True),
-                          'finish': 'unknown', 'printing': 'unknown', 'ref': ref['image']})
+                          'finish': 'unknown', 'printing': 'unknown', 'ref': ref['image'], **marks})
         cards.append({'id': identity, 'game': game, 'language': language, 'cardId': card_id,
                       'name': meta.get('name') or card_id, 'family': family_key(identity, aliases, bool(german)),
                       'finish': meta.get('finish', 'unknown'), 'printing': meta.get('printing', 'unknown'),
                       # Reference image path under the curated dataset; served locally in dev only.
-                      'ref': ref['image']})
+                      'ref': ref['image'], **marks})
 
     staging = args.output.parent / (args.output.name + '.tmp')
     if staging.exists():
@@ -325,6 +341,13 @@ def main():
         vectors.tofile(staging / 'gallery.f16')
         report['gallery'] = {**report['gallery'], 'rows': len(vectors), 'sha256': sha256_file(staging / 'gallery.f16'),
                              'bytes': (staging / 'gallery.f16').stat().st_size}
+    printing = None
+    if args.printing_reader.exists():
+        info = json.loads((args.printing_reader / 'reader.json').read_text())
+        shutil.copy2(args.printing_reader / 'reader.fp16.onnx', staging / 'reader.fp16.onnx')
+        printing = {'path': 'reader.fp16.onnx', 'sha256': sha256_file(staging / 'reader.fp16.onnx'), 'source': info['source'], 'characters': info['characters']}
+        if printing['sha256'] != info['sha256']['reader.fp16.onnx']:
+            raise ValueError('printing reader differs from its reader.json')
     logos = {}
     if args.logos.exists():
         (staging / 'logos').mkdir()
@@ -347,6 +370,10 @@ def main():
         components['encoder_int8'] = int8['sha256']
     for name, variant in fp16.items():
         components[f'{name}_fp16'] = variant['sha256']
+    if printing:
+        components['printing'] = printing['sha256']
+    if stamp:
+        components['stamp'] = sha256_file(stamp_path)
     if logos:
         components['logos'] = hashlib.sha256(json.dumps(logos, sort_keys=True).encode()).hexdigest()
     components['catalog'] = sha256_file(staging / 'catalog.json')
@@ -368,6 +395,8 @@ def main():
                     'back_rows': backs['rows'] if backs else 0},
         'games': sorted({c['game'] for c in cards}),
         **({'logos': logos} if logos else {}),
+        **({'printing': printing} if printing else {}),
+        **({'stamp': {k: stamp[k] for k in ('contract', 'width', 'height', 'template')}} if stamp else {}),
         **({'enrolled': enrolled_info} if enrolled_info else {}),
         **({'backs': backs} if backs else {}),
         'catalog': 'catalog.json', 'prices': 'prices.json', 'prices_date': prices['snapshot_date'],

@@ -12,7 +12,8 @@ datasets/
     catalog/               official/reference card images, one folder per provider sync
     videos/                public video excerpts, mined frames and derived crops
     phone/                 captures and decisions uploaded from the dev scanner
-  review/                  AI review records that produced curated/
+  review/                  AI review records that produced curated/, and phone-printings/ (set code, edition and
+                           language of the cards in phone captures; evaluates the printing reader)
   detection/               corner-detector labels and fixtures
   prices/                  product-ids.json (gallery card → Cardmarket/TCGplayer product), sources/ (last
                            fetched prices, the bundle's fallback) and archive/ (seed of the price history)

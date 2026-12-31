@@ -23,6 +23,9 @@ live preview + lightweight scene-stability sampling
   → save once / retry capture / next page
 ```
 
+The capture is a video frame (long side at most 2048 px on iOS, 2560 elsewhere). The experimental setting **High-resolution photos**
+takes a still photo instead (at most 3072 px), with the video frame as fallback; its framing, speed and memory use are not yet checked on a phone.
+
 All boxes, corners, crops, and results in a batch refer to the same capture. Number physical instances once in capture reading order. Two identical cards in different pockets remain two copies. The UI switches to a clearly labeled captured image for processing/review; it must not draw snapshot boxes on a changing live preview.
 
 Keep camera/session handling responsive. The browser reuses its stream during

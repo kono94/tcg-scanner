@@ -128,9 +128,9 @@ and takes no requests. Visitors only read those files; they never contact the so
 
 | Source | Provides |
 | --- | --- |
-| Cardmarket price guides (public daily files) | EUR for Pokémon and One Piece |
-| TCGCSV (TCGplayer market prices; one sync per day allowed) | USD for Pokémon and One Piece |
-| YGOPRODeck | USD per Yu-Gi-Oh! printing |
+| Cardmarket price guides (public daily files) | EUR for Pokémon, One Piece and Yu-Gi-Oh! |
+| TCGCSV (TCGplayer market prices; one sync per day allowed) | USD for Pokémon, One Piece and Yu-Gi-Oh!, every finish and edition |
+| YGOPRODeck | USD per Yu-Gi-Oh! printing that TCGplayer does not list |
 | frankfurter.dev (ECB rate) | EUR/USD conversion |
 
 - `/prices/latest.json` has the current prices, `/prices/history/<n>.json` the history (one

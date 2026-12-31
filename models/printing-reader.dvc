@@ -1,0 +1,6 @@
+outs:
+- md5: ad4836942d65a54ee9d58cb44feb5127.dir
+  size: 40061463
+  nfiles: 6
+  hash: md5
+  path: printing-reader

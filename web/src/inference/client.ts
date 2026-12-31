@@ -2,15 +2,18 @@
 import { trace } from '../debug';
 import type { RecognitionJob, RecognitionOutput, Recognizer } from '../session/page';
 import type { Hit } from '../recognition/gallery';
+import type { PrintingReading } from '../recognition/printing';
+import type { StampPlace } from '../recognition/stamp';
 import type { Quad } from '../vision/image';
 import type { OrientedBox } from '../vision/quad';
-import type { BundleManifest, FromWorker, Provider, Quality, RecognitionStep } from './protocol';
+import type { BundleManifest, FromWorker, Provider, Quality, RecognitionStep, ToWorker } from './protocol';
 
 export interface ExtractedCrops {
   appearance: string;
   canonical: Blob;
   display: Blob;
   thumb: Blob;
+  zone?: Blob;
   quality: Quality;
 }
 
@@ -38,6 +41,7 @@ export class WorkerRecognizer implements Recognizer {
   private searches = new Map<number, Pending<Hit[]>>();
   private extracts = new Map<number, Pending<ExtractedCrops>>();
   private fingerprints = new Map<number, Pending<string>>();
+  private readings = new Map<number, Pending<PrintingReading | null>>();
   private encodes = new Map<number, Pending<Blob>>();
   private nextCrop = 1;
   status: RuntimeStatus = { stage: 'loading', detail: 'Starting', provider: null };
@@ -46,7 +50,7 @@ export class WorkerRecognizer implements Recognizer {
   onCrash: (message: string) => void = () => {};
   onStatus: (s: RuntimeStatus) => void = () => {};
 
-  constructor(baseUrl: string, manifest: BundleManifest, identities: string[], preferWebGPU: boolean) {
+  constructor(baseUrl: string, private readonly manifest: BundleManifest, identities: string[], preferWebGPU: boolean) {
     this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
     let markReady: () => void = () => {};
     let fail: (e: Error) => void = () => {};
@@ -55,6 +59,7 @@ export class WorkerRecognizer implements Recognizer {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => {
       const m = e.data;
       if (m.type === 'progress') {
+        if (this.status.stage === 'ready') return; // a model loaded on demand
         if (m.stage === 'sessions') {
           this.setStatus({ ...this.status, detail: 'Preparing models…', progress: 1 });
         } else {
@@ -94,6 +99,9 @@ export class WorkerRecognizer implements Recognizer {
       } else if (m.type === 'extracted') {
         this.extracts.get(m.requestId)?.resolve(m);
         this.extracts.delete(m.requestId);
+      } else if (m.type === 'printing-read') {
+        this.readings.get(m.requestId)?.resolve(m.reading);
+        this.readings.delete(m.requestId);
       } else if (m.type === 'encoded') {
         this.encodes.get(m.requestId)?.resolve(m.blob);
         this.encodes.delete(m.requestId);
@@ -108,6 +116,8 @@ export class WorkerRecognizer implements Recognizer {
           this.extracts.delete(m.requestId);
           this.fingerprints.get(m.requestId)?.reject(err);
           this.fingerprints.delete(m.requestId);
+          this.readings.get(m.requestId)?.reject(err);
+          this.readings.delete(m.requestId);
           this.encodes.get(m.requestId)?.reject(err);
           this.encodes.delete(m.requestId);
         } else if (m.instanceId !== undefined && m.captureId !== undefined && m.revision !== undefined) {
@@ -128,9 +138,9 @@ export class WorkerRecognizer implements Recognizer {
       const message = e.message || 'Inference worker stopped (possibly out of memory)';
       // Every pending request fails (collection re-checks and batch jobs included), so nothing waits forever.
       for (const p of [...this.detects.values(), ...this.jobs.values(), ...this.crops.values(), ...this.searches.values(),
-        ...this.extracts.values(), ...this.fingerprints.values(), ...this.encodes.values()]) p.reject(new Error(message));
+        ...this.extracts.values(), ...this.fingerprints.values(), ...this.readings.values(), ...this.encodes.values()]) p.reject(new Error(message));
       this.detects.clear(); this.jobs.clear(); this.crops.clear(); this.searches.clear(); this.extracts.clear(); this.encodes.clear();
-      this.fingerprints.clear();
+      this.fingerprints.clear(); this.readings.clear();
       this.setStatus({ stage: 'failed', detail: message, provider: null });
       fail(new Error(message));
       this.onCrash(message);
@@ -192,12 +202,48 @@ export class WorkerRecognizer implements Recognizer {
     });
   }
 
-  extract(captureId: number, quad: Quad): Promise<ExtractedCrops> {
+  /** Set code and edition of a card, from the held capture or a stored zone; null without a reader in the bundle. */
+  async readPrinting(source: { captureId: number; quad: Quad } | Blob, codes: string[]): Promise<PrintingReading | null> {
+    if (!this.manifest.printing) return null;
+    await this.ready;
+    const from = source instanceof Blob ? { zone: await createImageBitmap(source, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }) } : source;
+    return this.requestReading(from, codes, 'zone' in from ? [from.zone] : []);
+  }
+
+  /** Set code and edition of the largest card in a photo (consumed); null when it shows no card. */
+  async readPhoto(photo: ImageBitmap, codes: string[]): Promise<PrintingReading | null> {
+    if (!this.manifest.printing) { photo.close(); return null; }
+    await this.ready;
+    return this.requestReading({ photo }, codes, [photo]);
+  }
+
+  /** Whether a card carries the 1st Edition stamp, from the held capture or its stored display crop; null without the template in the bundle. */
+  async readStamp(source: { captureId: number; quad: Quad } | Blob, place: StampPlace): Promise<PrintingReading | null> {
+    if (!this.manifest.stamp) return null;
+    await this.ready;
+    if (!(source instanceof Blob)) return this.request((requestId) => ({ type: 'read-stamp', requestId, source, place }), []);
+    const card = await createImageBitmap(source, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    return this.request((requestId) => ({ type: 'read-stamp', requestId, source: { card }, place }), [card]);
+  }
+
+  private requestReading(source: Extract<ToWorker, { type: 'read-printing' }>['source'], codes: string[], transfer: Transferable[]): Promise<PrintingReading | null> {
+    return this.request((requestId) => ({ type: 'read-printing', requestId, source, codes }), transfer);
+  }
+
+  private request(message: (requestId: number) => ToWorker, transfer: Transferable[]): Promise<PrintingReading | null> {
+    const requestId = this.nextCrop++;
+    return new Promise((resolve, reject) => {
+      this.readings.set(requestId, { resolve, reject });
+      this.worker.postMessage(message(requestId), transfer);
+    });
+  }
+
+  extract(captureId: number, quad: Quad, zone = false): Promise<ExtractedCrops> {
     if (this.status.stage === 'failed') return Promise.reject(new Error(this.status.detail));
     const requestId = this.nextCrop++;
     return new Promise((resolve, reject) => {
       this.extracts.set(requestId, { resolve, reject });
-      this.worker.postMessage({ type: 'extract', requestId, captureId, quad, display: { width: 630, height: 880 }, thumb: { width: 63, height: 88 } });
+      this.worker.postMessage({ type: 'extract', requestId, captureId, quad, display: { width: 630, height: 880 }, thumb: { width: 63, height: 88 }, zone: zone && !!this.manifest.printing });
     });
   }
 

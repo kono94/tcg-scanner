@@ -119,6 +119,40 @@ export function warpCard(image: RGBImage, corners: Quad, width = CANONICAL_WIDTH
   return { width, height, data: out };
 }
 
+/** cv2.INTER_CUBIC weights (a = -0.75) for the four neighbours of a position `f` past the second one. */
+function cubic(f: number): [number, number, number, number] {
+  const a = -0.75, near = (x: number) => ((a + 2) * x - (a + 3)) * x * x + 1, far = (x: number) => ((a * x - 5 * a) * x + 8 * a) * x - 4 * a;
+  return [far(1 + f), near(f), near(1 - f), far(2 - f)];
+}
+
+/** A region of the card warped to width x height, bicubic: keeps small print sharp where the card is enlarged. */
+export function warpRegion(image: RGBImage, corners: Quad, width: number, height: number, region: { x: number; y: number; width: number; height: number }): RGBImage {
+  const m = invert3(perspectiveTransform(corners, [[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]]));
+  const out = new Uint8Array(region.width * region.height * 3);
+  const { width: sw, height: sh, data: s } = image;
+  for (let j = 0; j < region.height; j++) {
+    for (let i = 0; i < region.width; i++) {
+      const x = i + region.x, y = j + region.y, w = m[6] * x + m[7] * y + m[8];
+      const u = (m[0] * x + m[1] * y + m[2]) / w, v = (m[3] * x + m[4] * y + m[5]) / w;
+      const x0 = Math.floor(u), y0 = Math.floor(v), wx = cubic(u - x0), wy = cubic(v - y0);
+      let r = 0, g = 0, b = 0;
+      for (let k = 0; k < 4; k++) {
+        const py = y0 + k - 1;
+        if (py < 0 || py >= sh) continue;
+        for (let l = 0; l < 4; l++) {
+          const px = x0 + l - 1;
+          if (px < 0 || px >= sw) continue;
+          const c = wy[k] * wx[l], p = (py * sw + px) * 3;
+          r += c * s[p]; g += c * s[p + 1]; b += c * s[p + 2];
+        }
+      }
+      const o = (j * region.width + i) * 3;
+      out[o] = Math.min(255, Math.max(0, Math.round(r))); out[o + 1] = Math.min(255, Math.max(0, Math.round(g))); out[o + 2] = Math.min(255, Math.max(0, Math.round(b)));
+    }
+  }
+  return { width: region.width, height: region.height, data: out };
+}
+
 interface AreaEntry { di: number; si: number; alpha: number }
 
 function areaTable(ssize: number, dsize: number, scale: number): AreaEntry[] {

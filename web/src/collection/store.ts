@@ -3,8 +3,9 @@
 // Saving the same page generation again replaces it: quantities never double.
 import { Catalog } from '../recognition/catalog';
 import { displayCard, type MatchResult } from '../recognition/policy';
-import { convertAmount, type ValueSummary } from '../recognition/value';
+import { convertAmount, finishOfEdition, highest, materialVersion, quoteForCard, versionPrices, type ValueSummary, type VersionPrice } from '../recognition/value';
 import type { Holding } from '../prices/history';
+import type { PrintingReading } from '../recognition/printing';
 import type { PriceService } from '../prices/service';
 import { deletePageCrops, encodeBitmap, putCrops } from './crops';
 import type { PageState } from '../session/page';
@@ -20,6 +21,14 @@ export interface SavedValue {
   converted?: boolean;
   /** 7-day average of the preferred version (current values only). */
   avg7?: number;
+  /** Cheapest priced version while the version is open (`preferred` is null then). */
+  cheapest?: number | null;
+  /** The most expensive version not ruled out, when it is worth more. */
+  potential?: VersionPrice | null;
+  /** The potential version would change the value materially, so it is worth a look. */
+  potentialMatters?: boolean;
+  /** Finishes and editions to choose from, the assumed one first (current values only). */
+  finishes?: string[];
 }
 
 export interface SavedCard {
@@ -33,6 +42,10 @@ export interface SavedCard {
   /** Plausible catalog versions and the preferred one at scan time (absent on pages saved before 2026-10-17). */
   versions?: string[];
   preferredId?: string | null;
+  /** Finish or edition the user chose for the preferred version. */
+  finish?: string;
+  /** Set code, language and edition read on the card. */
+  reading?: PrintingReading;
   /** A pricier variant was flagged at scan time (language not read). */
   checkVariant?: boolean;
   /** Value at scan time, in the market chosen then; null amounts are unknown (never zero). */
@@ -296,19 +309,32 @@ export function importRecords(sessions: readonly ScanSession[], pages: readonly 
 }
 
 /** Saved-card fields for a match (identity, versions, scan-time value), shared by page saves and batch results. */
-export function matchFields(m: MatchResult | null, v: ValueSummary | null, catalog: Catalog): Pick<SavedCard, 'identity' | 'name' | 'cardId' | 'languageAssumed' | 'versions' | 'preferredId' | 'checkVariant' | 'value'> {
+export function matchFields(m: MatchResult | null, v: ValueSummary | null, catalog: Catalog): Pick<SavedCard, 'identity' | 'name' | 'cardId' | 'languageAssumed' | 'versions' | 'preferredId' | 'finish' | 'reading' | 'checkVariant' | 'value'> {
   const card = m ? displayCard(m, catalog) : undefined;
   return {
     identity: card?.id ?? null, name: card?.name ?? null, cardId: card?.cardId ?? null, languageAssumed: m?.languageAssumed ?? false,
-    versions: m?.plausible.map((c) => c.id), preferredId: m ? m.preferred?.id ?? null : undefined, checkVariant: v?.cue?.kind === 'check-variant',
+    versions: m?.plausible.map((c) => c.id), preferredId: m ? m.preferred?.id ?? null : undefined, finish: m?.finish, reading: m?.reading, checkVariant: v?.cue?.kind === 'check-variant',
     value: m && v && v.currency ? { currency: v.currency, preferred: v.preferred?.amount ?? null, low: v.low, high: v.high,
-      cue: !!v.cue || v.rangeIncomplete, converted: !!v.preferred?.converted } : null,
+      cue: !!v.cue || v.rangeIncomplete, converted: !!v.preferred?.converted, cheapest: v.preferred ? null : v.likely?.amount ?? null,
+      potential: v.potential, potentialMatters: v.cue?.kind === 'check-variant' } : null,
   };
 }
 
 /** A saved card the user still has to look at: unresolved, or matched with a pricier variant possible. */
 export function savedNeedsUser(c: SavedCard): boolean {
-  return !c.checkedByUser && (c.state === 'needs-attention' || (c.state === 'confirmed' && !!c.checkVariant));
+  return !c.checkedByUser && (c.state === 'needs-attention' || (c.state === 'confirmed' && (!!c.checkVariant || !!savedValue(c)?.potentialMatters)));
+}
+
+/** What a saved card could be worth: its potential price, else its value; -1 when unknown. */
+export function potentialAmount(c: SavedCard): number {
+  const v = savedValue(c);
+  return v?.potential?.amount ?? v?.preferred ?? v?.high ?? v?.low ?? -1;
+}
+
+/** Cards that need the user, those with the most at stake first. */
+export function needsUserFirst(pages: readonly SavedPage[]): { page: SavedPage; card: SavedCard }[] {
+  return pages.flatMap((page) => page.cards.filter(savedNeedsUser).map((card) => ({ page, card })))
+    .sort((a, b) => potentialAmount(b.card) - potentialAmount(a.card));
 }
 
 async function thumbnail(bitmap: ImageBitmap | null): Promise<string | null> {
@@ -363,6 +389,12 @@ export function pricedId(c: SavedCard): string | null {
   return c.preferredId === undefined ? c.identity : c.preferredId;
 }
 
+/** The finish a saved card is priced in: the user's choice, else the edition read, where the market lists it. */
+export function savedFinish(c: SavedCard): string | undefined {
+  const edition = c.reading?.edition;
+  return c.finish ?? finishOfEdition(savedValue(c)?.finishes ?? [], edition);
+}
+
 /**
  * Current values of saved cards: every card is priced again from the current prices in the
  * selected market (own quotes first, otherwise converted from the other market).
@@ -377,19 +409,28 @@ export async function withCurrentPrices(pages: SavedPage[], prices: PriceService
     cards: p.cards.map((c) => {
       if (!c.identity) return { ...c, current: null };
       const versions = versionsOf(c);
-      const found = versions.map((id) => quotes.get(id) ?? null);
-      const priced = found.filter((q) => q !== null);
-      const preferred = quotes.get(pricedId(c) ?? '') ?? null;
-      const amounts = priced.map((q) => q.amount);
+      const priced = versions.flatMap((id) => { const q = quoteForCard(quotes.get(id) ?? null, c.finish, c.reading?.edition); return q ? [{ id, q }] : []; });
+      const listed = quotes.get(pricedId(c) ?? '') ?? null;
+      const preferred = quoteForCard(listed, c.finish, c.reading?.edition);
+      const amounts = priced.map(({ q }) => q.amount);
       const complete = priced.length === versions.length;
+      const options = priced.flatMap(({ id, q }) => versionPrices(id, q));
+      const cheapest = amounts.length ? Math.min(...amounts) : null;
+      const top = highest(options), likely = preferred?.amount ?? cheapest;
+      const potential = top && likely !== null && top.amount > likely ? top : null;
+      // Another language is no reason to look again once the user scoped or chose it: only finishes and printings count here.
+      const potentialMatters = !!potential && !c.checkedByUser && options.length > priced.length && !!materialVersion(options, likely);
       const current: SavedValue | null = priced.length || currency ? {
-        currency: priced[0]?.currency ?? currency ?? 'EUR',
+        currency: priced[0]?.q.currency ?? currency ?? 'EUR',
         preferred: preferred?.amount ?? null,
-        low: amounts.length ? Math.min(...amounts) : null,
+        low: cheapest,
         high: complete && amounts.length ? Math.max(...amounts) : null,
-        cue: (c.checkVariant ?? (c.versions ? false : !!c.value?.cue)) || !complete,
+        cue: (c.checkVariant ?? (c.versions ? false : !!c.value?.cue)) || !complete || potentialMatters,
         converted: !!preferred?.converted,
         avg7: preferred?.avg7,
+        cheapest: preferred ? null : cheapest,
+        potential, potentialMatters,
+        finishes: listed?.finishes?.length ? versionPrices('', listed).flatMap((v) => v.finish ?? []) : [],
       } : null;
       return { ...c, current };
     }),
@@ -434,7 +475,10 @@ function confirmedAmount(c: SavedCard): number | null {
 export function holdings(pages: readonly SavedPage[]): Holding[] {
   return pages.flatMap((p) => p.cards.flatMap((c) => {
     const amount = confirmedAmount(c), id = pricedId(c);
-    return amount === null || !id ? [] : [{ id, amount, converted: !!savedValue(c)?.converted }];
+    // The history follows the finish a quote stands for by default: another finish has none of its
+    // own and counts at today's price throughout.
+    const finish = savedFinish(c);
+    return amount === null || !id ? [] : [{ id: finish && finish !== savedValue(c)?.finishes?.[0] ? `${id}#${finish}` : id, amount, converted: !!savedValue(c)?.converted }];
   }));
 }
 
@@ -452,7 +496,7 @@ export function totals(pages: readonly SavedPage[]): Totals {
       const amount = confirmedAmount(c);
       if (amount !== null) t.confirmed += amount;
       else if (v.high === null) t.provisionalOpen = true;
-      else t.provisionalHigh += v.high;
+      else t.provisionalHigh += Math.max(v.high, v.potential?.amount ?? 0);
     }
   }
   return t;

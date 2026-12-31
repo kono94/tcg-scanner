@@ -38,17 +38,69 @@ Implemented valuation rule (2026-10-17): an assumed language makes a value
 provisional only when the card's language versions are priced differently (or one is
 unpriced). A German Pokémon card has the same quote as its English version (one
 Cardmarket product covers all languages), so language is not currently a value factor,
-and such cards count as confirmed value. Finish (holo, reverse holo, 1st edition) is not
-modelled: each identity has one quote per market, and its basis names the finish it came
-from. Condition is out of scope.
+and such cards count as confirmed value. Condition is out of scope.
+
+## Price flow
+
+The same for all games; only the version step differs. Orange: the user is asked.
+
+```mermaid
+flowchart TD
+  photo[Photo: find and cut out every card] -->|back| back[Counted, no price]
+  photo -->|front| match{Clear match with one card?}
+  match -->|no| pick[User: pick, search or decide later]
+  match -->|yes| versions
+  pick --> versions
+  subgraph versions[Possible versions]
+    pokemon["Pokémon: picture gives card and set. The 1st Edition stamp is read. Open: finish, unreadable stamp, same-artwork sets"]
+    yugioh["Yu-Gi-Oh!: picture gives the artwork. Set code, language and edition are read. Open: unreadable parts, several rarities of one code"]
+    onepiece["One Piece: picture gives number and art version. Open: foil of a few cards"]
+  end
+  versions --> price["Price of every possible version: Cardmarket, else TCGplayer ≈, else YGOPRODeck ≈ (Yu-Gi-Oh!), else unknown"]
+  price --> two[Likely price and highest possible price]
+  two --> more{"Another version ≥ 20 and ≥ 3 × the likely price?"}
+  more -->|yes| check["User: choose the version, or close-up (Yu-Gi-Oh!)"]
+  more -->|no| done[Price shown and saved]
+  check --> done
+  classDef user fill:#fde6d8,stroke:#b9480f,color:#171614
+  class pick,check user
+```
+
+A set code read on the card can also settle an unclear Yu-Gi-Oh! match without asking.
+
+## Likely and potential price
+
+Every match has two values (`summarizeValue` in `web/src/recognition/value.ts`):
+
+- **Likely:** the version the evidence supports. With the printing open it is the cheapest one, with only
+  the finish open the quote's default finish; both are marked as assumed.
+- **Potential:** the most expensive version not ruled out, shown as "Up to €80 if 1st Edition".
+
+A version is ruled out only by the user's choice or by a reliable reading. Something unreadable stays possible,
+so a valuable version is never dropped silently. The review shows the cards with the highest potential first.
+
+- **Finish and edition** (Normal, Holo, Reverse holo, Unlimited, 1st Edition, ...) are prices of one catalog
+  card, not separate cards. TCGplayer lists them; Cardmarket does not name them. 1st Edition is
+  never the assumed finish while another one is priced.
+- **Same-artwork Pokémon reprints** (for example Jungle and Base Set 2) stay possible for a match while their own score
+  is within 0.1 of the best (`REPRINT_GAP`, uncalibrated). The groups come from
+  `scripts/catalog/link_pokemon_reprints.py`.
+- **The 1st Edition stamp of Pokémon cards** (Base Set to Neo Destiny only) is read from the image (`docs/OCR_IDENTITY.md`).
+  Found, it also rules out same-artwork sets that never had one, such as Base Set 2. Not there on a clearly visible
+  place, it rules out the 1st Edition; Shadowless stays open. With glare or blur the edition stays open.
+- **Yu-Gi-Oh! set code and edition** are read from the card (`docs/OCR_IDENTITY.md`). A German code stands for the
+  English printing with the same set and number. Cardmarket has one price for all languages; a converted price is the
+  US price of the English card. The app says which of the two it shows, and when a read edition has no price of its own.
+- Foil is not recognized, and Pokémon and One Piece print marks are not read. They stay open and are covered by the potential price.
 
 Quote basis per market:
 
 - **EUR:** Cardmarket's 30-day average, else its trend price, else the same values of the
-  foil product line. Yu-Gi-Oh! has no EUR source and is converted from USD.
+  foil product line. Yu-Gi-Oh! does not use the foil columns: Cardmarket does not say what they stand for there.
+  1st Edition, Shadowless and Limited prices are converted from TCGplayer.
 - **USD:** TCGplayer's market price of the first priced finish in the order Normal, Holofoil,
-  Foil, Reverse Holofoil, 1st Edition Holofoil, 1st Edition, Unlimited Holofoil, Unlimited;
-  Yu-Gi-Oh! uses YGOPRODeck set prices.
+  Foil, Unlimited, Unlimited Holofoil, Reverse Holofoil, Limited, then the 1st Editions, so a 1st Edition
+  price is assumed only when nothing else is priced. Yu-Gi-Oh! printings missing there use YGOPRODeck.
 - A market without its own price shows the other one converted at the day's ECB rate, marked ≈.
 - Details show the 7-day average against the 30-day price and the price history. A history
   line never mixes markets, sources or converted prices. It uses the selected market once that
@@ -159,7 +211,7 @@ price); the card's printings (set code × rarity) are catalog-only entries in th
 - The printing picker (set code · rarity · set) confirms one printing; that printing is then the
   exact version and is priced alone.
 - YGOPRODeck does not map alternate artworks to set codes, so a card's printings belong to all of
-  its artworks. Zero or missing set prices are unknown; EUR values are conversions.
+  its artworks. Zero or missing set prices are unknown.
 - The game picker limits search to the selected games' rows, so cards of an unselected game never
   match; with no selected game present, a crop ends as `not-found`/`match-unclear`.
 

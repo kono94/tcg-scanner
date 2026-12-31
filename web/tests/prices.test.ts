@@ -37,6 +37,14 @@ describe('served prices', () => {
     expect(requests).toEqual([LIVE_PRICES]);
   });
 
+  it('passes on every finish, with the rate of converted ones', async () => {
+    const file = snapshot('2026-12-23', 5);
+    Object.assign(file.markets.EUR.quotes.a, { finish: 'Unlimited', finishes: { 'Reverse Holofoil': { amount: 7 }, '1st Edition': { amount: 80, converted: true } } });
+    files = { [LIVE_PRICES]: file };
+    expect((await service().quotes(['a'])).get('a')).toMatchObject({ amount: 5, finish: 'Unlimited',
+      finishes: [{ finish: 'Reverse Holofoil', amount: 7 }, { finish: '1st Edition', amount: 80, converted: { from: 'USD', rate: 0.9 } }] });
+  });
+
   it('dates a converted price by the snapshot, not by the provider', async () => {
     files = { [LIVE_PRICES]: snapshot('2026-12-23', 5) };
     expect((await service(() => 0, 'USD').quotes(['a'])).get('a')).toMatchObject({ asOf: '2026-12-23', converted: { from: 'EUR' } });

@@ -1,6 +1,6 @@
 outs:
-- md5: 4e676e864391dcf00f1798a2286216ca.dir
-  size: 25292408
-  nfiles: 308
+- md5: 630fa88b76e5ec0f5ecfca5785401824.dir
+  size: 32953717
+  nfiles: 310
   hash: md5
   path: prices

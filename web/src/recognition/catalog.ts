@@ -1,5 +1,7 @@
 // Local card metadata and artwork-family relationships from the bundle's catalog adapter.
 
+import type { StampPlace } from './stamp';
+
 export interface CatalogCard {
   id: string; // namespaced identity game:language:card_id
   game: string;
@@ -9,6 +11,10 @@ export interface CatalogCard {
   family: string; // artwork family established by the catalog adapter, not by name or base code alone
   finish: string;
   printing: string;
+  /** Cards with the same value show one artwork in different sets or finishes (Base Set / Base Set 2). */
+  reprint?: string;
+  /** Where the card carries the 1st Edition stamp (old Pokémon sets); absent: it has none or it is not read. */
+  stamp?: StampPlace;
   /** Reference image path under the curated dataset (served locally in dev). */
   ref?: string;
   /**
@@ -38,10 +44,12 @@ export function versionsOf(family: readonly CatalogCard[]): CatalogCard[] {
 export class Catalog {
   private readonly byId = new Map<string, CatalogCard>();
   private readonly byFamily = new Map<string, CatalogCard[]>();
+  private readonly byReprint = new Map<string, CatalogCard[]>();
 
   constructor(cards: readonly CatalogCard[]) {
     for (const card of cards) {
       this.byId.set(card.id, card);
+      if (card.reprint) this.byReprint.set(card.reprint, [...(this.byReprint.get(card.reprint) ?? []), card]);
       const members = this.byFamily.get(card.family);
       if (members) members.push(card);
       else this.byFamily.set(card.family, [card]);
@@ -65,6 +73,13 @@ export class Catalog {
     const card = this.byId.get(id);
     return card ? [...(this.byFamily.get(card.family) ?? [card])] : [];
   }
+
+  /** Cards of other families that show the same artwork. */
+  reprints(id: string): CatalogCard[] {
+    const card = this.byId.get(id);
+    return card?.reprint ? this.byReprint.get(card.reprint)!.filter((c) => c.family !== card.family) : [];
+  }
+
   /**
    * Manual lookup by name or card number (e.g. "nami", "OP01-016", "sv03 224"): one entry per artwork,
    * in the preferred language when available. Exact number matches first, then name matches.

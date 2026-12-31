@@ -4,10 +4,10 @@ import { installCrashTrace, trace } from './debug';
 import { sendCollectionFeedback, sendFeedback, uploadCapture } from './feedback';
 import { getCrops } from './collection/crops';
 import { exportCollection, exportFileName, importCollection, parseCollection } from './collection/transfer';
-import { activeScanSession, currentSession, deletePage, deleteSavedCard, deleteScanSession, finishScanSession, loadPages, loadScanSessions, nextCaptureNumber, renameScanSession, resumeScanSession, savedNeedsUser, savePage, startScanSession, updateSavedCard, withCurrentPrices } from './collection/store';
+import { activeScanSession, currentSession, deletePage, deleteSavedCard, deleteScanSession, finishScanSession, loadPages, loadScanSessions, matchFields, needsUserFirst, nextCaptureNumber, renameScanSession, resumeScanSession, savePage, startScanSession, updateSavedCard, withCurrentPrices } from './collection/store';
 import { BatchSession } from './batch/session';
 import { browserBatchStore } from './batch/storage';
-import { listMockVideos, openCamera, openVideoMock, type CameraHandle, type MockVideo } from './camera/source';
+import { listMockVideos, openCamera, openVideoMock, photoBitmap, takePhoto, type CameraHandle, type MockVideo } from './camera/source';
 import { CameraLifecycle, needsCameraFrames } from './camera/lifecycle';
 import { CaptureCycle } from './capture/cycle';
 import { halve, lumaFromRGBA, SceneChangeGate, sharpnessOf, StabilityMonitor, type StabilityState } from './capture/stability';
@@ -16,7 +16,8 @@ import type { BundleManifest } from './inference/protocol';
 import type { Quad } from './vision/image';
 import { SnapshotPriceService } from './prices/service';
 import { Catalog, type CatalogCard } from './recognition/catalog';
-import { displayCard, dominantGame, userChoiceMatch } from './recognition/policy';
+import { applyPrinting, closeUpTarget, decideMatch, displayCard, dominantGame, userChoiceMatch } from './recognition/policy';
+import { summarizeValue } from './recognition/value';
 import { PageSession } from './session/page';
 import { visibleRegion } from './ui/geometry';
 import { captureFeedback, primeCaptureFeedback } from './ui/haptics';
@@ -27,6 +28,8 @@ import { loadSettings, saveSettings, type Settings } from './ui/settings';
 import { needsReview, View, type AppSnapshot, type CollectionState, type ViewerMode } from './ui/view';
 
 const BUNDLE = new URL('bundle/', document.baseURI).href;
+/** Long side of a capture taken as a photo (Settings → High-resolution photos). */
+const PHOTO_LONG_SIDE = 3072;
 /** Batch: how long the saved capture stays up with its outlines before the live preview returns. */
 const BATCH_HOLD_MS = 1500;
 
@@ -66,7 +69,9 @@ async function boot() {
   // Its queue is rebuilt from the saved pages, so it resumes after a reload or a killed tab.
   const batch = new BatchSession({
     detect: (id, bitmap) => recognizer.detect(id, bitmap),
-    extract: (id, quad) => recognizer.extract(id, quad),
+    extract: (id, quad, zone) => recognizer.extract(id, quad, zone),
+    readPrinting: (zone, codes) => recognizer.readPrinting(zone, codes),
+    readStamp: (display, place) => recognizer.readStamp(display, place),
     release: (id) => recognizer.release(id, true),
     search: async (blob, scope) => recognizer.search(await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }), scope),
     fingerprint: (blob) => recognizer.fingerprint(blob),
@@ -234,6 +239,7 @@ export class App {
         if (advance) this.stepViewer(1, true);
         else this.render();
       },
+      chooseFinish: (id, finish) => { this.session.chooseFinish(id, finish); this.render(); },
       chooseNone: (id) => { this.recordDecision(id, null, false); this.session.chooseNone(id); this.compare = null; this.stepViewer(1, true); },
       expand: (on) => { this.expanded = on; this.render(); },
       retry: (id) => this.session.retry(id),
@@ -284,6 +290,8 @@ export class App {
         if (filter) this.collection.filter = filter;
         this.touchCollection();
       },
+      savedCloseUp: (file) => void this.closeUp(file),
+      savedChooseFinish: (finish) => this.chooseSavedFinish(finish),
       savedChoose: (identity, languageConfirmed) => this.chooseSaved(identity, languageConfirmed),
       nextPage: () => { void this.nextScan(); },
       save: () => { void this.save(); },
@@ -826,8 +834,19 @@ export class App {
    * from the full-resolution frame. Then cap the size (a big frame is copied several times on the
    * way to the worker; phones have a tight per-tab memory limit).
    */
-  private grab(video: HTMLVideoElement): Promise<ImageBitmap> {
+  private async grab(video: HTMLVideoElement): Promise<ImageBitmap> {
     const [sx, sy, sw, sh] = visibleRegion(video, this.view.cameraBox());
+    const photo = this.settings.photoCapture && this.camera ? await takePhoto(this.camera) : null;
+    if (photo) {
+      // The photo can show more than the video: the video frame is centred in it, at the largest fitting scale.
+      const k = Math.min(photo.width / video.videoWidth, photo.height / video.videoHeight);
+      const left = (photo.width - video.videoWidth * k) / 2 + sx * k, top = (photo.height - video.videoHeight * k) / 2 + sy * k;
+      const fit = Math.min(1, PHOTO_LONG_SIDE / (Math.max(sw, sh) * k));
+      try {
+        return await createImageBitmap(photo, Math.round(left), Math.round(top), Math.round(sw * k), Math.round(sh * k),
+          fit < 1 ? { resizeWidth: Math.round(sw * k * fit), resizeHeight: Math.round(sh * k * fit), resizeQuality: 'high' } : undefined);
+      } finally { photo.close(); }
+    }
     const longSide = Math.max(sw, sh), cap = isIOS() ? 2048 : 2560;
     const k = Math.min(1, cap / longSide);
     return createImageBitmap(video, sx, sy, sw, sh,
@@ -1207,6 +1226,50 @@ export class App {
     this.touchCollection();
   }
 
+  /** A photo of one saved card, closer than the page scan: reads its set code and edition. Updates that card, never adds one. */
+  private async closeUp(file: Blob) {
+    const c = this.collection.card;
+    const saved = c && loadPages().find((p) => p.key === c.pageKey)?.cards.find((x) => x.number === c.number);
+    if (!c || !saved || c.closeUp === 'reading') return;
+    const token = this.cardToken;
+    c.closeUp = 'reading';
+    this.touchCollection();
+    let outcome: NonNullable<CollectionState['card']>['closeUp'] = 'unread';
+    try {
+      const { hits, codes } = closeUpTarget(saved, c.hits ?? [], this.catalog);
+      const reading = codes.length ? await this.recognizer.readPhoto(await photoBitmap(file, PHOTO_LONG_SIDE), codes) : null;
+      if (token !== this.cardToken) return;
+      // Without the code the photo could show any card, so its edition does not count either.
+      if (reading?.code) {
+        const known = { ...reading, edition: reading.edition ?? saved.reading?.edition ?? null };
+        const m = applyPrinting(decideMatch(hits, this.catalog, { preferredLanguage: this.settings.preferredLanguage }), hits, known, this.catalog, this.settings.preferredLanguage);
+        if (m.kind === 'matched') {
+          const value = await this.prices.quotes(m.plausible.map((v) => v.id)).then((q) => summarizeValue(m, q)).catch(() => null);
+          if (token !== this.cardToken) return;
+          const fields = matchFields(m, value, this.catalog);
+          const finish = saved.identity === fields.identity ? saved.finish : undefined; // the user's choice stays
+          updateSavedCard(c.pageKey, c.number, { ...fields, finish, state: 'confirmed', reason: undefined, checkedByUser: saved.checkedByUser });
+          outcome = 'read';
+        }
+      }
+    } catch (err) {
+      trace('close-up', { error: (err as Error).message });
+    }
+    if (token !== this.cardToken) return;
+    c.closeUp = outcome;
+    this.reloadCollection();
+    this.touchCollection();
+  }
+
+  /** The user names the finish or edition of a saved card; its version counts as checked too. */
+  private chooseSavedFinish(finish: string) {
+    const c = this.collection.card;
+    if (!c) return;
+    updateSavedCard(c.pageKey, c.number, { finish, checkedByUser: true, checkVariant: false });
+    this.reloadCollection();
+    this.touchCollection();
+  }
+
   /** The user's answer for a saved card: a catalog entry, or null for "not in the catalog". */
   private chooseSaved(identity: string | null, languageConfirmed: boolean) {
     const c = this.collection.card;
@@ -1220,13 +1283,15 @@ export class App {
       const sameArtwork = saved.identity !== null && this.catalog.get(saved.identity)?.family === card.family;
       updateSavedCard(c.pageKey, c.number, {
         identity: card.id, name: card.name, cardId: card.cardId, state: 'confirmed', languageAssumed: m.languageAssumed, checkedByUser: true,
-        versions: m.plausible.map((v) => v.id), preferredId: m.preferred?.id ?? null, checkVariant: false,
+        versions: m.plausible.map((v) => v.id), preferredId: m.preferred?.id ?? null, checkVariant: false, finish: undefined,
+        // The edition was read whatever the printing; the code belonged to the earlier match.
+        reading: sameArtwork && saved.reading?.edition ? { ...saved.reading, code: null } : undefined,
         // A different card has no scan-time price history.
         value: sameArtwork ? saved.value : null,
       });
     } else {
       updateSavedCard(c.pageKey, c.number, { identity: null, name: null, cardId: null, state: 'not-in-catalog', languageAssumed: false, checkedByUser: true,
-        versions: [], preferredId: null, checkVariant: false, value: null });
+        versions: [], preferredId: null, finish: undefined, reading: undefined, checkVariant: false, value: null });
     }
     c.pick = null;
     // Corrections become training examples, like decisions during scanning.
@@ -1238,9 +1303,8 @@ export class App {
     this.reloadCollection();
     // Batch review: straight on to the next card that needs the user.
     if (this.overlay === 'batch') {
-      const next = this.batch.pages().flatMap((p) => p.cards.filter(savedNeedsUser).map((x) => [p.key, x.number] as const))
-        .find(([k, n]) => !(k === c.pageKey && n === c.number));
-      if (next) { void this.openSavedCard(next[0], next[1]); return; }
+      const next = needsUserFirst(this.batch.pages()).find(({ page: p, card: x }) => !(p.key === c.pageKey && x.number === c.number));
+      if (next) { void this.openSavedCard(next.page.key, next.card.number); return; }
       this.closeSavedCard();
     }
     this.touchCollection();

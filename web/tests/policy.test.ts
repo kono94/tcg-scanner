@@ -96,6 +96,76 @@ describe('value policy', () => {
   });
 });
 
+describe('same-art reprints', () => {
+  const reprint = { reprint: 'base1-46' };
+  const cat = new Catalog([
+    { ...card('pokemon:de:base1-46', 'pokemon:base1-46', 'Glumanda'), ...reprint }, { ...card('pokemon:en:base1-46', 'pokemon:base1-46', 'Charmander'), ...reprint },
+    { ...card('pokemon:de:base4-69', 'pokemon:base4-69', 'Glumanda'), ...reprint }, { ...card('pokemon:en:base4-69', 'pokemon:base4-69', 'Charmander'), ...reprint },
+    card('pokemon:en:x', 'pokemon:x')]);
+
+  it('matches the artwork and keeps every close reprint possible', () => {
+    const m = matched(decideMatch(hits(['pokemon:en:base4-69', 0.8], ['pokemon:en:base1-46', 0.79], ['pokemon:en:x', 0.4]), cat, { preferredLanguage: 'de', languageFromSetting: true }));
+    expect(m.competitor?.identity).toBe('pokemon:en:x');
+    expect(m.preferred?.id).toBe('pokemon:de:base4-69');
+    expect(m.plausible.map((c) => c.id)).toEqual(['pokemon:de:base4-69', 'pokemon:de:base1-46']);
+    expect(m.unresolved).toContain('printing');
+    const v = summarizeValue(m, new Map([['pokemon:de:base4-69', quote(3)], ['pokemon:de:base1-46', quote(60)]]));
+    expect(v.likely).toMatchObject({ amount: 3, assumed: true });
+    expect(v.potential).toMatchObject({ id: 'pokemon:de:base1-46', amount: 60 });
+  });
+
+  it('drops a reprint the image fits clearly worse', () => {
+    const m = matched(decideMatch(hits(['pokemon:en:base4-69', 0.9], ['pokemon:en:base1-46', 0.7]), cat, { preferredLanguage: 'en', languageFromSetting: true }));
+    expect(m.plausible.map((c) => c.id)).toEqual(['pokemon:en:base4-69']);
+    expect(m.unresolved).not.toContain('printing');
+  });
+});
+
+describe('likely and potential price', () => {
+  const zard = matched(decideMatch(hits(['pokemon:en:sv03-224', 0.8], ['onepiece:en:OP01-078', 0.3]), catalog, { preferredLanguage: 'en' }));
+  const open: Quote = { ...quote(2), finish: 'Unlimited', finishes: [{ finish: 'Reverse Holofoil', amount: 9 }, { finish: '1st Edition', amount: 90 }] };
+
+  it('assumes the usual finish and names the best one not ruled out', () => {
+    const v = summarizeValue(zard, new Map([['pokemon:en:sv03-224', open]]));
+    expect(v.likely).toEqual({ id: 'pokemon:en:sv03-224', finish: 'Unlimited', amount: 2, converted: false, assumed: true });
+    expect(v.potential).toMatchObject({ finish: '1st Edition', amount: 90 });
+    expect(v.cue).toMatchObject({ kind: 'check-variant', finish: '1st Edition', amount: 90 });
+    expect(v.finishes).toEqual(['Unlimited', 'Reverse Holofoil', '1st Edition']);
+    // The range stays the one over catalog versions.
+    expect([v.low, v.high]).toEqual([2, 2]);
+  });
+
+  it('prices a chosen finish alone and still offers the others', () => {
+    const v = summarizeValue({ ...zard, finish: 'Reverse Holofoil' }, new Map([['pokemon:en:sv03-224', open]]));
+    expect(v.likely).toMatchObject({ finish: 'Reverse Holofoil', amount: 9, assumed: false });
+    expect([v.potential, v.cue]).toEqual([null, null]);
+    expect(v.finishes).toHaveLength(3);
+  });
+
+  it('keeps a chosen finish without a price unknown', () => {
+    const v = summarizeValue({ ...zard, finish: '1st Edition Holofoil' }, new Map([['pokemon:en:sv03-224', open]]));
+    expect([v.status, v.likely, v.low]).toEqual(['unknown', null, null]);
+  });
+
+  it('shows a small difference without asking to check the card', () => {
+    const v = summarizeValue(zard, new Map([['pokemon:en:sv03-224', { ...quote(1), finish: 'Normal', finishes: [{ finish: 'Reverse Holofoil', amount: 1.5 }] }]]));
+    expect(v.potential?.amount).toBe(1.5);
+    expect(v.cue).toBeNull();
+  });
+
+  it('prices an open printing as its cheapest one, up to the best edition of any printing', () => {
+    const art: CatalogCard = { ...card('yugioh:en:1', 'yugioh:card:1', 'Sangan'), kind: 'artwork' };
+    const cat = new Catalog([art, card('yugioh:en:MRD-069:UR', 'yugioh:card:1'), card('yugioh:en:RP01-EN036:C', 'yugioh:card:1')]);
+    const m = matched(decideMatch(hits(['yugioh:en:1', 0.8]), cat, { preferredLanguage: 'en' }));
+    const v = summarizeValue(m, new Map([['yugioh:en:RP01-EN036:C', quote(1)], ['yugioh:en:MRD-069:UR', { ...quote(15), finish: 'Unlimited', finishes: [{ finish: '1st Edition', amount: 200 }] }]]));
+    expect(v.preferred).toBeNull();
+    expect(v.likely).toMatchObject({ id: 'yugioh:en:RP01-EN036:C', amount: 1, assumed: true });
+    expect(v.potential).toMatchObject({ id: 'yugioh:en:MRD-069:UR', finish: '1st Edition', amount: 200 });
+    expect(v.cue).toMatchObject({ kind: 'check-variant', amount: 200 });
+    expect(v.finishes).toEqual([]);
+  });
+});
+
 describe('user choices', () => {
   it('confirms the artwork but keeps the language open unless picked explicitly', async () => {
     const { userChoiceMatch } = await import('../src/recognition/policy');

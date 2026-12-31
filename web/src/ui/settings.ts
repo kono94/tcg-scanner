@@ -26,6 +26,8 @@ export interface Settings {
   captureFeedback: 'vibrate' | 'off';
   /** Games to recognize: a card is only ever matched within these (at least one). */
   games: string[];
+  /** Capture with the photo camera instead of a video frame: sharper small print, slower and more memory. */
+  photoCapture: boolean;
   /** Settings revision, for one-time default migrations. */
   rev?: number;
 }
@@ -33,7 +35,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   preferredLanguage: 'en', mode: DEFAULT_CYCLE.mode, dwellMs: DEFAULT_CYCLE.dwellMs, cooldownMs: DEFAULT_CYCLE.cooldownMs,
   tolerance: 'normal', theme: 'system', preferWebGPU: true, diagnostics: false, reviewMode: 'trust', priceMarket: 'EUR',
-  workflow: 'page', saveCaptures: true, batchCooldownMs: 5000, captureFeedback: 'vibrate', games: ['pokemon', 'onepiece'], rev: 4,
+  workflow: 'page', saveCaptures: true, batchCooldownMs: 5000, captureFeedback: 'vibrate', games: ['pokemon', 'onepiece'], photoCapture: false, rev: 4,
 };
 
 const KEY = 'tcg-scanner-settings-v1';

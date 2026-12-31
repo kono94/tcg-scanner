@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / 'deploy/scanner/price-service'))
 import card_prices  # noqa: E402
 
 FIRST = date(2024, 2, 8)
-CATEGORIES = {'tcgplayer-pokemon': 3, 'tcgplayer-onepiece': 68}
+CATEGORIES = {'tcgplayer-pokemon': 3, 'tcgplayer-onepiece': 68, 'tcgplayer-yugioh': 2}
 
 
 def backfill_day(day: date, archive: Path) -> dict[str, int]:

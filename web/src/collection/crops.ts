@@ -6,6 +6,8 @@
 export interface SavedCrops {
   canonical: Blob;
   display: Blob | null;
+  /** Set code and edition line in full detail (JPEG), kept while the printing can be read from it. */
+  zone?: Blob;
 }
 
 const DB = 'tcg-scanner-crops';

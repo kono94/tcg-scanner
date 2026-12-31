@@ -25,7 +25,12 @@ Manual catalog search still covers every game, selected games first.
 Yu-Gi-Oh! gallery rows are artworks (`kind: 'artwork'`): the printing (set code × rarity) is not
 visible to retrieval, so a match shows the artwork, lists every printing of the card as a plausible
 version (value range, `Check variant`) and offers a printing picker. Picking one prices exactly that
-printing.
+printing. After the match, a small reader looks for the set code and edition on the card and settles
+the printing when it can (`src/recognition/printing.ts`, rules in `docs/OCR_IDENTITY.md`): from the held
+capture in single mode, from a stored full-detail strip (`SavedCrops.zone`) in batch mode. While it is
+open, the saved card offers **Take a close-up**, a photo of that one card with the phone's camera app;
+it updates the same card. Settings → Advanced has **High-resolution photos** (experimental, off): page captures
+through `ImageCapture.takePhoto()` where the browser supports it, else the video frame.
 
 ## Setup
 
@@ -270,7 +275,11 @@ unmeasured (on the 16-back scan it returned 9 card-sized boxes at 640 px).
 npm run typecheck
 npm test          # parity with Python/OpenCV/Ultralytics fixtures, policy, cycle, session, presenter
 npm run e2e       # Chrome via Playwright: test-video scan end to end
+E2E_ALL=1 npx playwright test printing   # reader on the labelled phone captures (minutes; PRINTING_SHARD=i/n runs a part)
 ```
+
+Vite allows one dev server per project. To run parts of the suite at the same time, start `npx vite --port 5179
+--strictPort` first; every Playwright process then uses that server.
 
 Unit tests read fixtures from `models/browser-export/gpu-20261017` and the sibling
 `corner-decoder-fixture` (override with `TCG_EXPORT_DIR`). These fixtures exercise the current GPU encoder and pose detector. Without them, the parity suites are skipped rather than passed.
@@ -278,7 +287,7 @@ Unit tests read fixtures from `models/browser-export/gpu-20261017` and the sibli
 ## Layout
 
 - `src/vision/`: tcg-full-card-v1 warp/resize/normalize (bit-exact with OpenCV on the fixtures), pose (four-corner) decode, legacy OBB decode, NMS.
-- `src/recognition/`: gallery search, catalog families, match policy, value ranges.
+- `src/recognition/`: gallery search, catalog families, match policy, set-code and edition reader, 1st Edition stamp, value ranges.
 - `src/capture/`: stability monitor and capture cycle (pure, timestamp-driven).
 - `src/session/page.ts`: page instances, one bounded recognizer, retries, timeouts, generation guards.
 - `src/batch/`: batch workflow (capture → stored crops → background recognition queue persisted in the Collection).

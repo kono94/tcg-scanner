@@ -51,6 +51,34 @@ export async function openCamera(): Promise<CameraHandle> {
   return handle;
 }
 
+interface PhotoCapture { takePhoto(): Promise<Blob> }
+
+/** A photo file upright and at most `longSide` pixels long: phone photos are too large to process whole. */
+export async function photoBitmap(file: Blob, longSide: number): Promise<ImageBitmap> {
+  const full = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const k = longSide / Math.max(full.width, full.height);
+  if (k >= 1) return full;
+  try {
+    return await createImageBitmap(full, { resizeWidth: Math.round(full.width * k), resizeHeight: Math.round(full.height * k), resizeQuality: 'high' });
+  } finally { full.close(); }
+}
+
+/** A still photo from the running camera, sharper than a video frame; null where the browser cannot take one in time. */
+export async function takePhoto(camera: CameraHandle, timeoutMs = 2500): Promise<ImageBitmap | null> {
+  const Capture = (window as unknown as { ImageCapture?: new (track: MediaStreamTrack) => PhotoCapture }).ImageCapture;
+  const track = camera.stream.getVideoTracks()[0];
+  if (!Capture?.prototype.takePhoto || !track || camera.mock) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const blob = await Promise.race([new Capture(track).takePhoto(), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); })]);
+    return blob && await createImageBitmap(blob, { imageOrientation: 'from-image' });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type CapturableVideo = HTMLVideoElement & { captureStream?: () => MediaStream; mozCaptureStream?: () => MediaStream };
 
 /** Play a local video file and expose it as a camera stream. */

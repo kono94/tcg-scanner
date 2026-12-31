@@ -8,6 +8,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy/scanner/price-service'))
 import card_prices as cp  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts/release'))
+from update_prices import match_yugioh_cardmarket, match_yugioh_products  # noqa: E402
 
 SHARDS = [496, 428]
 NOW = datetime(2026, 12, 23, 6, 0, tzinfo=timezone.utc)
@@ -26,8 +28,10 @@ def fetchers(**overrides):
     good = {
         'cardmarket-pokemon': lambda: source({'11': [150, 'avg30', 180]}),
         'cardmarket-onepiece': lambda: source({'99': [100, 'avg30']}),
+        'cardmarket-yugioh': lambda: source({'96': [100, 'avg30']}),
         'tcgplayer-pokemon': lambda: source({'21': [200, 'Normal'], '23': [1000, 'Holofoil']}, '2026-12-22'),
         'tcgplayer-onepiece': lambda: source({'98': [100, 'Normal']}, '2026-12-22'),
+        'tcgplayer-yugioh': lambda: source({'97': [100, 'Unlimited']}, '2026-12-22'),
         'ygoprodeck': lambda: source({'yugioh:en:LOB-001:UR': [5000, 'set_price']}),
         'fx': lambda: source({'USD_EUR': 0.5}),
     }
@@ -47,10 +51,67 @@ class PickingTest(unittest.TestCase):
                 {'productId': 3, 'subTypeName': 'Normal', 'marketPrice': 0}]
         self.assertEqual(cp.pick_tcgplayer(rows), {'1': [100, 'Normal'], '2': [700, 'Foil']})
 
+    def test_a_first_edition_represents_a_card_only_when_nothing_else_is_priced(self):
+        rows = [{'productId': 1, 'subTypeName': '1st Edition', 'marketPrice': 80}, {'productId': 1, 'subTypeName': 'Unlimited', 'marketPrice': 5},
+                {'productId': 2, 'subTypeName': '1st Edition', 'marketPrice': 9}, {'productId': 2, 'subTypeName': 'Unlimited', 'marketPrice': None}]
+        self.assertEqual(cp.pick_tcgplayer(rows), {'1': [500, 'Unlimited'], '2': [900, '1st Edition']})
+        self.assertEqual(cp.tcgplayer_finishes(rows), {'1': {'Unlimited': 500, '1st Edition': 8000}, '2': {'1st Edition': 900}})
+
     def test_yugioh_printing_identity(self):
         self.assertEqual(cp.printing_id({'set_code': 'LOB-001', 'set_rarity_code': '(UR)'}), 'yugioh:en:LOB-001:UR')
         self.assertEqual(cp.printing_id({'set_code': 'LOB-001', 'rarity': 'Ultra Rare'}), 'yugioh:en:LOB-001:UltraRare')
         self.assertIsNone(cp.printing_id({'set_code': '', 'set_rarity_code': '(UR)'}))
+
+
+class YugiohCardmarketTest(unittest.TestCase):
+    @staticmethod
+    def printing(code, rarity, name):
+        return {'id': f'yugioh:en:{code}:{rarity}', 'set_code': code, 'rarity': rarity, 'name': name}
+
+    def match(self, printings, products, us=None, eu=None):
+        rows = [{'idProduct': i, 'name': n, 'idExpansion': e} for i, n, e in products]
+        return match_yugioh_cardmarket(printings, rows, us or {}, eu or {})
+
+    def test_the_set_with_the_same_versions_wins_over_a_later_print(self):
+        cards = [self.printing('EOJ-EN001', 'C', 'Alpha'), self.printing('EOJ-EN002', 'R', 'Beta'), self.printing('EOJ-EN002', 'UtR', 'Beta')]
+        products = [(1, 'Alpha', 10), (2, 'Beta', 10), (3, 'Beta', 10), (4, 'Alpha', 20), (5, 'Beta', 20)]
+        us, eu = {'yugioh:en:EOJ-EN002:R': 60, 'yugioh:en:EOJ-EN002:UtR': 1100}, {'2': 530, '3': 22}
+        self.assertEqual(self.match(cards, products, us, eu), {'yugioh:en:EOJ-EN001:C': 1, 'yugioh:en:EOJ-EN002:R': 3, 'yugioh:en:EOJ-EN002:UtR': 2})
+        # Without prices the rarities cannot be told apart.
+        self.assertEqual(self.match(cards, products), {'yugioh:en:EOJ-EN001:C': 1})
+
+    def test_equal_sets_use_the_original(self):
+        self.assertEqual(self.match([self.printing('AB-EN001', 'C', 'Alpha')], [(7, 'Alpha', 30), (5, 'Alpha', 12)]), {'yugioh:en:AB-EN001:C': 5})
+
+    def test_regional_codes_and_contradicting_prices_stay_open(self):
+        regional = [self.printing('MRD-001', 'C', 'Alpha'), self.printing('MRD-E001', 'C', 'Alpha')]
+        self.assertEqual(self.match(regional, [(1, 'Alpha', 1), (2, 'Alpha', 1)], {r['id']: 100 for r in regional}, {'1': 90, '2': 95}), {})
+        card = [self.printing('EM1-EN001', 'UR', 'Alpha')]
+        self.assertEqual(self.match(card, [(1, 'Alpha', 1)], {card[0]['id']: 4888}, {'1': 53}), {})
+        self.assertEqual(self.match(card, [(1, 'Alpha', 1)], {card[0]['id']: 200}, {'1': 15}), {card[0]['id']: 1})
+
+    def test_undocumented_foil_columns_are_not_used(self):
+        self.assertIsNone(cp.pick_cardmarket({'avg30': None, 'trend': None, 'avg30-foil': 3}, None))
+        self.assertEqual(cp.pick_cardmarket({'avg30': 1, 'avg30-foil': 3}, None), [100, 'avg30'])
+
+
+class YugiohProductTest(unittest.TestCase):
+    def match(self, printings, products):
+        return match_yugioh_products([{'id': i, 'set_code': c, 'name': n, 'rarity': r} for i, c, n, r in printings],
+                                     [{'productId': i, 'number': c, 'name': n, 'rarity': r} for i, c, n, r in products])
+
+    def test_set_code_and_rarity_pick_the_product(self):
+        self.assertEqual(self.match([('a', 'RA01-EN001', 'X', 'Super Rare'), ('b', 'RA01-EN001', 'X', "Collector's Rare")],
+                                    [(1, 'RA01-EN001', 'X', 'Super Rare'), (2, 'RA01-EN001', "X (PCR)", "Prismatic Collector's Rare")]), {'a': 1, 'b': 2})
+
+    def test_a_different_rarity_name_is_accepted_only_for_a_single_printing(self):
+        self.assertEqual(self.match([('a', 'S-1', 'X', 'New')], [(1, 'S-1', 'X', 'Rare')]), {'a': 1})
+        self.assertEqual(self.match([('a', 'S-1', 'X', 'New')], [(1, 'S-1', 'X', 'Rare'), (2, 'S-1', 'X', 'Ultra Rare')]), {})
+
+    def test_alternate_products_need_the_plain_name(self):
+        products = [(1, 'S-1', 'X', 'Rare'), (2, 'S-1', 'X (Prize Card)', 'Rare')]
+        self.assertEqual(self.match([('a', 'S-1', 'X', 'Rare')], products), {'a': 1})
+        self.assertEqual(self.match([('a', 'S-1', 'Y', 'Rare')], products), {})
 
 
 class ComposeTest(unittest.TestCase):
@@ -68,6 +129,57 @@ class ComposeTest(unittest.TestCase):
         self.assertNotIn('pokemon:en:a-2', usd)
         self.assertEqual(snapshot['snapshot_date'], '2026-12-23')
         self.assertEqual(snapshot['markets']['USD']['as_of'], {'tcgplayer': '2026-12-22', 'ygoprodeck': '2026-12-23'})
+
+
+    def test_every_finish_is_kept_and_estimates_are_marked(self):
+        price_map = {'products': {'cardmarket-pokemon': {'pokemon:en:a-1': 11, 'pokemon:de:a-1': 11},
+                                  'tcgplayer-pokemon': {'pokemon:en:a-1': 21}, 'tcgplayer-yugioh': {'yugioh:en:LOB-001:UR': 31},
+                                  'ygoprodeck': {'yugioh:en:LOB-001:UR': 'yugioh:en:LOB-001:UR'}}}
+        sources = {
+            'fx': source({'USD_EUR': 0.5}),
+            'cardmarket-pokemon': {**source({'11': [150, 'avg30']}), 'finishes': {'11': {'foil': 400}}},
+            'tcgplayer-pokemon': {**source({'21': [200, 'Unlimited']}), 'finishes': {'21': {'Unlimited': 200, 'Reverse Holofoil': 700, '1st Edition': 9000}}},
+            'tcgplayer-yugioh': {**source({'31': [6000, 'Unlimited']}), 'finishes': {'31': {'Unlimited': 6000, '1st Edition': 60000}}},
+            'ygoprodeck': source({'yugioh:en:LOB-001:UR': [5000, 'set_price']}),
+        }
+        snapshot = cp.compose(price_map, sources)
+        usd, eur = snapshot['markets']['USD']['quotes'], snapshot['markets']['EUR']['quotes']
+        self.assertEqual(usd['pokemon:en:a-1'], {'amount': 2.0, 'basis': 'tcgplayer:Unlimited', 'finish': 'Unlimited',
+                                                 'finishes': {'Reverse Holofoil': {'amount': 7.0}, '1st Edition': {'amount': 90.0}}})
+        expected = {'Reverse Holofoil': {'amount': 4.0}, '1st Edition': {'amount': 45.0, 'converted': True}}
+        self.assertEqual((eur['pokemon:en:a-1']['amount'], eur['pokemon:en:a-1']['finishes']), (1.5, expected))
+        # Same card in German: the editions exist, priced from the English card.
+        self.assertEqual(eur['pokemon:de:a-1']['finishes'], expected)
+        self.assertEqual(usd['pokemon:de:a-1']['finishes']['1st Edition'], {'amount': 90.0})
+        self.assertEqual((usd['yugioh:en:LOB-001:UR']['amount'], usd['yugioh:en:LOB-001:UR']['basis']), (60.0, 'tcgplayer:Unlimited'))
+        self.assertEqual(eur['yugioh:en:LOB-001:UR']['finishes'], {'1st Edition': {'amount': 300.0, 'converted': True}})
+
+    def test_shadowless_and_first_edition_base_set_are_versions_of_the_english_card(self):
+        price_map = {'products': {'tcgplayer-pokemon': {'pokemon:en:base1-4': 1, 'pokemon:en:base1-10': 2}, 'cardmarket-pokemon': {'pokemon:de:base1-4': 9},
+                                  'tcgplayer-pokemon-shadowless': {'pokemon:en:base1-4': 7, 'pokemon:en:base1-10': 8}}}
+        found = {'date': '2026-12-29', 'values': {'1': [100000, 'Holofoil'], '2': [3000, 'Holofoil'], '7': [160000, 'Unlimited Holofoil'], '8': [43000, 'Unlimited Holofoil']},
+                 'finishes': {'7': {'Unlimited Holofoil': 160000, '1st Edition Holofoil': 900000}}}
+        fx = {'date': '2026-12-29', 'values': {'USD_EUR': 0.9}}
+        usd = cp.compose(price_map, {'tcgplayer-pokemon': found, 'fx': fx, 'cardmarket-pokemon': {'date': '2026-12-29', 'values': {'9': [30000, 'avg30']}}})['markets']['USD']['quotes']
+        self.assertEqual((usd['pokemon:en:base1-4']['finish'], usd['pokemon:en:base1-4']['finishes']),
+                         ('Holofoil', {'Shadowless': {'amount': 1600.0}, '1st Edition': {'amount': 9000.0}}))
+        self.assertEqual(usd['pokemon:en:base1-10']['finishes'], {'Shadowless': {'amount': 430.0}})
+        self.assertNotIn('finishes', usd['pokemon:de:base1-4'])
+
+    def test_yugioh_takes_cardmarket_first_and_us_prices_for_editions_and_gaps(self):
+        ids = ['yugioh:en:A-EN001:C', 'yugioh:en:A-EN002:C']
+        price_map = {'products': {'cardmarket-yugioh': {ids[0]: 1}, 'tcgplayer-yugioh': {ids[0]: 5, ids[1]: 6}}}
+        us = {'date': '2026-12-29', 'values': {'5': [100, 'Unlimited'], '6': [200, 'Unlimited']}, 'finishes': {'5': {'Unlimited': 100, '1st Edition': 1000}}}
+        eur = cp.compose(price_map, {'cardmarket-yugioh': {'date': '2026-12-31', 'values': {'1': [70, 'avg30']}}, 'tcgplayer-yugioh': us,
+                                     'fx': {'date': '2026-12-29', 'values': {'USD_EUR': 0.9}}})['markets']['EUR']['quotes']
+        self.assertEqual((eur[ids[0]]['amount'], 'converted' in eur[ids[0]]), (0.7, False))
+        self.assertEqual(eur[ids[0]]['finishes'], {'1st Edition': {'amount': 9.0, 'converted': True}})
+        self.assertEqual((eur[ids[1]]['amount'], eur[ids[1]]['converted']['from']), (1.8, 'USD'))
+
+    def test_sources_saved_without_finishes_still_compose(self):
+        with fetchers():
+            snapshot = cp.compose(PRICE_MAP, {name: fetch() for name, fetch in cp.FETCHERS.items()})
+        self.assertNotIn('finishes', snapshot['markets']['USD']['quotes']['pokemon:en:a-1'])
 
 
 class HistoryTest(unittest.TestCase):

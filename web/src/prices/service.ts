@@ -12,7 +12,11 @@ export interface PriceService {
   usdToEur?(): Promise<number | null>;
 }
 
-type QuoteTable = Record<string, { amount: number; basis: string; avg7?: number; converted?: Conversion }>;
+type QuoteTable = Record<string, {
+  amount: number; basis: string; avg7?: number; converted?: Conversion;
+  /** Finish or edition of `amount`, and the other ones the card is sold in (only when there are several). */
+  finish?: string; finishes?: Record<string, { amount: number; converted?: boolean }>;
+}>;
 
 interface Market {
   currency: string;
@@ -117,11 +121,15 @@ export class SnapshotPriceService implements PriceService {
     signal?.throwIfAborted();
     const t = this.table(file);
     this.describe(file);
+    // Finishes are converted from TCGplayer only: Cardmarket has no editions.
+    const rate: Conversion = { from: 'USD', rate: file.fx?.USD_EUR ?? 1, date: file.fx?.date ?? file.snapshot_date, source: file.fx?.source ?? '' };
     return new Map(ids.map((id) => {
       const q = t.quotes[id];
       if (!q) return [id, null];
       const asOf = (!q.converted && t.as_of?.[q.basis.split(':')[0]]) || file.snapshot_date;
-      return [id, { amount: q.amount, currency: t.currency, basis: q.basis, asOf, source: t.source, avg7: q.avg7, converted: q.converted }];
+      const finishes = Object.entries(q.finishes ?? {}).map(([finish, f]) => ({ finish, amount: f.amount, ...(f.converted ? { converted: rate } : {}) }));
+      return [id, { amount: q.amount, currency: t.currency, basis: q.basis, asOf, source: t.source, avg7: q.avg7, converted: q.converted,
+        ...(finishes.length ? { finish: q.finish, finishes } : {}) }];
     }));
   }
 

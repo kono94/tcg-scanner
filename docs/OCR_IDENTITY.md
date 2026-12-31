@@ -15,6 +15,46 @@ We do not need to know the printed ID's location in advance: a text detector pro
 
 PaddleOCR with text detection/oriented regions is a sensible backend to benchmark. It is not installed or integrated yet. Tesseract is available locally with English/OSD/numeric models; Japanese recognition is not currently available, although Latin printed codes may still be readable. Record the backend, language/model/version, region confidence and source pixel size. OCR improvements cannot restore characters that glare, blur or low source resolution has erased.
 
+## Yu-Gi-Oh! printing reader (implemented)
+
+`training/recognition/printing.py` defines the contract `yugioh-printing-v1`; `web/src/recognition/printing.ts` is
+the browser version. It runs after the artwork match and only answers which known printing this is:
+
+1. The strip between artwork and text box is cut from the full-resolution image. Its position is a search
+   hint: 18 overlapping lines are tried, not one fixed place.
+2. A small text recognizer (PP-OCRv6) scores every way the matched artworks' set codes are printed (English,
+   German and the older region letters), and also reads freely.
+3. A code counts only with a clear lead over the next printing, and only when the free reading is not much
+   better. Otherwise the code stays open; the nearest code is never assigned.
+4. "1st Edition" and "Limited" count beside the code only. "Unlimited" (nothing printed) needs a readable code, away from the
+   strip's edge, and no trace of an edition on any line.
+5. A close-up photo is read with the card's corners found at several sizes. The code must be readable, otherwise the photo changes
+   nothing; the edition needs two readings that agree.
+
+Evidence (2026-12-30, 32 phone captures of 4-pocket pages, one person's cards, labels read by AI from the crops):
+Python reads 91 of 103 set codes and 91 of 107 editions, the rest stay open, none is wrong; with the true printing removed
+from the candidates, 0 of 103 are accepted. Rules were adjusted after looking at all of these cards, so this is
+development evidence, not an independent accuracy. With corners shifted by up to 5 %, 0 of 206 codes were wrong, but single edition readings were
+wrong in 3 of about 210 before the present limits. Averaging several blurred images did not help; keeping
+the best single reading did.
+
+Merging images, other card layouts, 9-pocket pages and cards in other languages are untested or unsupported.
+
+## Pokémon 1st Edition stamp (`pokemon-stamp-v1`)
+
+Implemented in `web/src/recognition/stamp.ts`; measured and explained in `training/recognition/stamp.py`. Only the ten English
+sets from Base Set to Neo Destiny (and their German versions) have the stamp: left below the artwork on Pokémon, bottom left on
+Trainers, top right on Energy. `scripts/release/build_stamp_reader.py` takes the stamp's image from the catalog references, which
+show it themselves, and lists where each card carries it. 908 of 940 cards are listed; the others (mostly dark cards) stay open.
+
+The place is compared with the stamp by normalised correlation: 0.82 or more is a 1st Edition. 0.6 or less rules it out, but only
+on an evenly lit place without glare. Everything else stays open. Batch mode reads the stored display crop.
+
+Evidence so far is **simulated**: references shrunk to 150-430 px, blurred, dimmed and compressed, with and without the stamp.
+None was taken for the other without glare; covered by glare, about one stamp in several hundred passed as absent. On real
+photos only the absence was seen: no false stamp on the old cards found in video frames. No photographed card with a legible
+stamp was available, and there is no German reference, so the German stamp is assumed to look the same.
+
 ## Identity rules
 
 | Game | Observed tokens | Required caution |

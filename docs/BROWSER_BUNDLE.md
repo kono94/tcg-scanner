@@ -11,6 +11,10 @@ int8 encoder on WASM, fp16 `corners-s640-v4-ft` detector, confidence 0.6, NMS Io
 Pokémon/One Piece rows are unchanged. The detector now comes from the export folder instead of a
 per-build re-export, so rebuilding with the same inputs gives the same bundle version.
 
+Bundle `983860a3576f2f7f` (2026-12-31) is built locally and **not deployed**. It adds the printing reader
+(`reader.fp16.onnx`, 6.2 MB, loaded on first use), the 1st Edition stamp of old Pokémon cards (in the manifest; its place in the catalog), prices per finish and edition, Cardmarket and TCGplayer prices for Yu-Gi-Oh!
+and the Pokémon same-artwork groups. Rows and the other models are unchanged; 83,973 of 101,754 entries have a price.
+
 | Content | Rows / entries |
 | --- | --- |
 | Pokémon + One Piece card rows (EN, with German Pokémon versions) | 24,038 |
@@ -27,9 +31,10 @@ per-build re-export, so rebuilding with the same inputs gives the same bundle ve
   browser (WASM, int8 encoder) a Magician of Faith crop scores 0.824 against its artwork (0.827
   fp32 in Python); scoped to Pokémon + One Piece its best hit is 0.354, below the match threshold.
 - A match is an artwork with the printing open: every printing of the card is a plausible version.
-  Prices are YGOPRODeck set prices in USD for about 12,360 of 44,658 printings (zero or missing prices stay
-  unknown); EUR values are converted from them and marked ≈. Many Yu-Gi-Oh! ranges are therefore
-  incomplete.
+  EUR prices are Cardmarket's for 37,447 of 44,658 printings, else converted from TCGplayer (4,238) or YGOPRODeck
+  (1,085) and marked ≈; 1,888 have none. Cardmarket's list has no set codes: sets are recognized by their contents and
+  rarities by price order (`match_yugioh_cardmarket` in `scripts/release/update_prices.py`). Within sets both markets rank the cards alike
+  (median rank correlation 0.86 over 412 sets), but single pairs are not checked by hand.
 - Users choose the games to recognize on Home/Settings (default Pokémon + One Piece), shown with
   the official logos; search uses only the selected games' rows.
 - Card back `back:yugioh`: one flat TCG back image (Wikipedia, pinned in

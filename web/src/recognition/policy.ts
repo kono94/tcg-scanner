@@ -2,6 +2,8 @@
 // Retrieval identifies an artwork family; language/printing stay unresolved unless observed.
 import { Catalog, isArtwork, isBack, versionsOf, type CatalogCard } from './catalog';
 import type { Hit } from './gallery';
+import { printingKey, type PrintingReading } from './printing';
+import type { StampPlace } from './stamp';
 
 export interface MatchThresholds {
   /** Minimum cosine similarity of the best hit. */
@@ -14,6 +16,12 @@ export interface MatchThresholds {
 
 /** Placeholder defaults. Not calibrated and not chosen from test results. */
 export const DEFAULT_THRESHOLDS: MatchThresholds = { minScore: 0.45, minMargin: 0.05, calibrated: false };
+
+/**
+ * A same-art reprint stays possible while its reference scores this close to the best one.
+ * Uncalibrated: wide on purpose, because dropping a valuable reprint costs more than an extra check.
+ */
+export const REPRINT_GAP = 0.1;
 
 export interface BackThresholds {
   /** Minimum cosine similarity of the best card-back reference. */
@@ -56,6 +64,10 @@ export interface MatchResult {
   languageFallback: boolean;
   languageAssumed: boolean;
   unresolved: string[];
+  /** Finish or edition of `preferred` the user chose; absent while it is open. */
+  finish?: string;
+  /** Set code, language and edition read on the card. */
+  reading?: PrintingReading;
   thresholds: MatchThresholds;
 }
 
@@ -107,7 +119,8 @@ export function decideMatch(hits: readonly Hit[], catalog: Catalog, options: Mat
     return { kind: top.score < thresholds.minScore ? 'not-found' : 'match-unclear', top, competitor, margin, thresholds };
   }
   const family = catalog.family(top.identity);
-  const familyIds = new Set(family.map((c) => c.id));
+  const reprints = catalog.reprints(top.identity);
+  const familyIds = new Set([...family, ...reprints].map((c) => c.id));
   // Ambiguity is measured against the next distinct artwork, not another version of the same one.
   const competitor = hits.find((h) => !familyIds.has(h.identity)) ?? null;
   const margin = competitor ? top.score - competitor.score : top.score;
@@ -134,9 +147,13 @@ export function decideMatch(hits: readonly Hit[], catalog: Catalog, options: Mat
   const unresolved: string[] = [];
   if (!observed && !scoped && languages.size > 1) unresolved.push('language');
   if (family.some((c) => c.finish === 'unknown')) unresolved.push('finish');
+  // The artwork does not tell its reprints apart: those the image fits nearly as well stay possible.
+  const near = new Set(hits.filter((h) => top.score - h.score <= REPRINT_GAP).map((h) => catalog.get(h.identity)?.family));
+  const possible = reprints.filter((c) => near.has(c.family) && (!scoped || c.language === preferred!.language));
+  if (possible.length) unresolved.push('printing');
   return {
     kind: 'matched', top, competitor, margin,
-    plausible: scoped ? [preferred!] : family,
+    plausible: [...(scoped ? [preferred!] : family), ...possible],
     observedLanguage: observed,
     languageEvidence: observed ? 'observed' : scoped ? 'setting' : 'not-read',
     preferredLanguage: options.preferredLanguage,
@@ -148,6 +165,73 @@ export function decideMatch(hits: readonly Hit[], catalog: Catalog, options: Mat
     unresolved,
     thresholds,
   };
+}
+
+/** Artworks this close to the best one may still turn out right when their code is read. */
+const READING_GAP = 0.15, READING_ARTWORKS = 3;
+
+function readableArtworks(hits: readonly Hit[], catalog: Catalog): Hit[] {
+  if (!hits.length || !isArtwork(catalog.get(hits[0].identity))) return [];
+  const seen = new Set<string>();
+  return hits.filter((h) => {
+    const card = catalog.get(h.identity);
+    if (!card || !isArtwork(card) || hits[0].score - h.score > READING_GAP || seen.has(card.family)) return false;
+    seen.add(card.family);
+    return true;
+  }).slice(0, READING_ARTWORKS);
+}
+
+/** Catalog codes to look for on the card: every printing of the closest artworks. Empty when there is nothing to read. */
+export function printingCodes(hits: readonly Hit[], catalog: Catalog): string[] {
+  return [...new Set(readableArtworks(hits, catalog).flatMap((h) => versionsOf(catalog.family(h.identity)).map((c) => c.cardId)))];
+}
+
+/**
+ * Narrow a decision by what was read on the card. A code needs the artwork to agree (it was only
+ * looked for among the closest ones), so it also settles an unclear match. A German or old code
+ * stands for the English printing with the same set and number; several rarities of it stay open.
+ */
+export function applyPrinting(decision: MatchDecision, hits: readonly Hit[], reading: PrintingReading, catalog: Catalog, preferredLanguage: string): MatchDecision {
+  if (decision.kind === 'back') return decision;
+  if (reading.code) {
+    const key = printingKey(reading.code);
+    for (const hit of readableArtworks(hits, catalog)) {
+      const family = catalog.family(hit.identity), printings = versionsOf(family).filter((c) => !isArtwork(c) && printingKey(c.cardId) === key);
+      if (!printings.length) continue;
+      const ids = new Set(family.map((c) => c.id));
+      const competitor = hits.find((h) => !ids.has(h.identity)) ?? null;
+      return { kind: 'matched', top: hit, competitor, margin: competitor ? hit.score - competitor.score : hit.score, plausible: printings,
+        observedLanguage: reading.language, languageEvidence: reading.language ? 'observed' : 'not-read', preferredLanguage,
+        preferred: printings.length === 1 ? printings[0] : catalog.get(hit.identity)!, languageFallback: false, languageAssumed: false,
+        unresolved: printings.length > 1 ? ['printing'] : [], reading, thresholds: decision.thresholds };
+    }
+  }
+  if (decision.kind !== 'matched' || !reading.edition) return decision;
+  const edition = { ...decision, reading: { ...reading, code: null } };
+  const stamped = decision.plausible.filter((c) => c.stamp);
+  if (reading.edition !== '1st Edition' || !stamped.length) return edition;
+  // The stamp rules out the sets that were never printed with it (Base Set 2).
+  const preferred = decision.preferred?.stamp ? decision.preferred : stamped.find((c) => c.language === decision.preferred?.language) ?? stamped[0];
+  return { ...edition, plausible: stamped, preferred,
+    unresolved: decision.unresolved.filter((u) => u !== 'printing' || stamped.some((c) => c.family !== preferred.family)) };
+}
+
+/** Where to look for a 1st Edition stamp on a matched card; null when none of its versions has one. */
+export function stampPlace(decision: MatchDecision, catalog: Catalog): StampPlace | null {
+  if (decision.kind !== 'matched') return null;
+  return (decision.preferred ?? catalog.get(decision.top.identity))?.stamp ?? decision.plausible.find((c) => c.stamp)?.stamp ?? null;
+}
+
+/**
+ * Hits to read a saved card's close-up against: its known artwork, else the closest ones. A printing
+ * the user chose is the only code looked for. Empty when a close-up cannot settle anything.
+ */
+export function closeUpTarget(saved: { identity: string | null; checkedByUser: boolean }, hits: readonly Hit[], catalog: Catalog): { hits: Hit[]; codes: string[] } {
+  const card = saved.identity ? catalog.get(saved.identity) : undefined;
+  const artwork = card && catalog.family(card.id).find(isArtwork);
+  if (card && !artwork) return { hits: [], codes: [] };
+  const own = artwork ? [{ identity: artwork.id, score: 1, row: 0 }] : [...hits];
+  return { hits: own, codes: card && saved.checkedByUser && !isArtwork(card) ? [card.cardId] : printingCodes(own, catalog) };
 }
 
 /** The card shown for a match: the preferred interpretation, else the visual top hit. */
