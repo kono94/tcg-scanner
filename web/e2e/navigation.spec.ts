@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 const thumb = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
 const seeded = {
   sessions: { activeId: null, sessions: [{ id: 's-nav', name: 'Nav Binder', startedAt: '2026-10-19T10:00:00Z', nextCapture: 2, named: true }] },
-  pages: [{ key: 'page-nav-1', sessionId: 's-nav', pageNumber: 1, revision: 1, savedAt: '2026-10-19T10:00:00Z', partial: false, cards: [
+  pages: [{ key: 'page-nav-1', sessionId: 's-nav', pageNumber: 1, revision: 1, savedAt: '2026-10-19T10:00:00Z', partial: false, single: false, cards: [
     { number: 1, identity: null, name: null, cardId: null, state: 'needs-attention', reason: 'match-unclear', languageAssumed: false, checkedByUser: false, value: null, thumb, hasCrop: false },
   ] }],
 };

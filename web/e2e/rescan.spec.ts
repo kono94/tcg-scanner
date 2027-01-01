@@ -10,11 +10,13 @@ test('scan, scan again, repeatedly', async ({ page }) => {
   for (let i = 0; i < 6; i++) {
     await page.waitForTimeout(400);
     await page.getByRole('button', { name: 'Scan now' }).click();
-    await expect(page.locator('.title')).toHaveText(/Review page|No cards found/, { timeout: 60000 });
-    counts.push((await page.locator('.sub').textContent()) ?? '');
-    await page.getByRole('button', { name: 'Scan again' }).first().click();
+    const review = page.locator('.review, .viewer'), none = page.getByRole('heading', { name: 'No cards found' });
+    await expect(review.or(none)).toBeVisible({ timeout: 60000 });
+    const found = await review.count();
+    counts.push(found ? await review.getByRole('status').innerText() : 'none');
+    await (found ? review : page).getByRole('button', { name: 'Scan again' }).first().click();
   }
   const heap = await page.evaluate(() => (performance as any).memory?.usedJSHeapSize / 1e6);
   console.log('cycles:', counts.join(' | '), '| main heap MB', heap?.toFixed(0));
-  expect(counts.filter((c) => /ready|attention/.test(c)).length).toBeGreaterThanOrEqual(4);
+  expect(counts.filter((c) => c !== 'none').length).toBeGreaterThanOrEqual(4);
 });

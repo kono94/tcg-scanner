@@ -33,6 +33,15 @@ list below.
    `scripts/detection/evaluate_corners_real.py` and `scripts/detection/compare_detectors_real.py`). Maintain the
    shared canonicalization contract and regenerate gallery/export fixtures after
    encoder changes. Similarity is the normal path; OCR is optional and bounded.
+5. Fix the card outline on sleeved, hand-held cards. On the 20 Yu-Gi-Oh! photos uploaded on
+   2027-01-01 (double sleeves, one card each) the worst corner is off by 2-15% of the card
+   diagonal, measured against a SIFT alignment to the catalog picture. Cards are still
+   recognized, but the crop can lose the edition text: one "1. Auflage" card was reported as
+   Unlimited. Running the detector on a rescaled or tighter image did not help reliably.
+   Promising: after the match, align the capture to the catalog picture (normalized
+   correlation of small patches, coarse to fine, then a RANSAC homography) and crop again
+   before reading. A Python prototype reached 0.6-3.7% in about 40 ms per card on a Mac; it is
+   not in the app, its remaining errors are not reviewed, and wrong matches are not tested.
 
 The former roadmap is [archived](../archive/ROADMAP_2026-10-17.md). Preserve source
 images and current training/evaluation artifacts during further cleanup.

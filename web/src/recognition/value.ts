@@ -48,14 +48,12 @@ export interface VersionPrice {
 }
 
 export interface ValueSettings {
-  /** An alternative at or above this amount can be materially valuable. */
-  valuableAmount: number;
-  /** Alternative/preferred ratio that counts as a material spread. */
-  spreadRatio: number;
+  /** Price difference (in the shown currency) from which it matters which version a card is. */
+  askGap: number;
 }
 
-/** Defaults need evaluation; they are product placeholders. */
-export const DEFAULT_VALUE_SETTINGS: ValueSettings = { valuableAmount: 20, spreadRatio: 3 };
+/** A product placeholder that needs evaluation. */
+export const DEFAULT_VALUE_SETTINGS: ValueSettings = { askGap: 5 };
 
 export type ValueCue =
   | { kind: 'check-variant'; alternative: CatalogCard; finish: string | null; amount: number }
@@ -151,14 +149,14 @@ export function versionPrices(id: string, q: Quote): VersionPrice[] {
 /** The most expensive of `options` when it would change the value materially compared to `base`. */
 export function materialVersion(options: readonly VersionPrice[], base: number | null, settings = DEFAULT_VALUE_SETTINGS): VersionPrice | null {
   const top = highest(options);
-  return top && top.amount >= settings.valuableAmount && (base === null || top.amount >= base * settings.spreadRatio) ? top : null;
+  return top && top.amount - (base ?? 0) >= settings.askGap ? top : null;
 }
 
 /** The cheapest other finish of a valuable quote when it would change the value materially. */
 export function materialDrop(id: string, quote: Quote, settings = DEFAULT_VALUE_SETTINGS): VersionPrice | null {
   const [own, ...others] = versionPrices(id, quote);
   const low = others.reduce<VersionPrice | null>((best, o) => (!best || o.amount < best.amount ? o : best), null);
-  return low && own.amount >= settings.valuableAmount && own.amount >= low.amount * settings.spreadRatio ? low : null;
+  return low && own.amount - low.amount >= settings.askGap ? low : null;
 }
 
 export function highest(options: readonly VersionPrice[]): VersionPrice | null {

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { Catalog } from '../src/recognition/catalog';
 import { loadPages, savePage, totals } from '../src/collection/store';
 import type { PriceService } from '../src/prices/service';
-import { PageSession, pageCounts, type RecognitionJob, type RecognitionOutput, type Recognizer } from '../src/session/page';
+import { KEEP_OPEN } from '../src/recognition/checklist';
+import { PageSession, pageCounts, reviewStatus, type RecognitionJob, type RecognitionOutput, type Recognizer } from '../src/session/page';
 import { boxCorners, type OrientedBox } from '../src/vision/quad';
 
 const ids = ['onepiece:en:OP01-001', 'onepiece:en:OP01-002', 'onepiece:en:OP01-003', 'onepiece:en:OP01-004'];
@@ -198,5 +199,105 @@ describe('card backs', () => {
     } finally {
       g.localStorage = previous;
     }
+  });
+});
+
+describe('reading the card is part of the scan', () => {
+  const art = { game: 'yugioh', language: 'en', family: 'art', name: 'Slifer', finish: 'unknown', printing: 'unknown' };
+  const printed = new Catalog([{ ...art, id: 'art', cardId: '1', kind: 'artwork' as const }, { ...art, id: 'a', cardId: 'AAA-EN001' }, { ...art, id: 'b', cardId: 'BBB-EN002' }]);
+  const quote = (amount: number) => ({ amount, currency: 'EUR', basis: 'x', asOf: '', source: '' });
+  const priced: PriceService = { description: 'test', quotes: async (list) => new Map(list.map((id) => [id, quote(id === 'b' ? 90 : 1)])) };
+  const found = async (): Promise<RecognitionOutput> => ({ ...hit(0), hits: [{ identity: 'art', row: 0, score: 0.8 }] });
+  const reading = { code: 'AAA-DE001', language: 'de', edition: null };
+  const session = (readPrinting: NonNullable<Recognizer['readPrinting']>, cards = 1, options = {}, service = priced) =>
+    new PageSession({ ...fake(grid(cards), found).recognizer, readPrinting }, { catalog: printed, prices: service, preferredLanguage: () => 'en', ...options });
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('a page is not settled and a card not confirmed before its set code is read', async () => {
+    let answer: (r: typeof reading) => void = () => {};
+    const s = session(() => new Promise((r) => { answer = r; }));
+    const states: string[] = [];
+    s.subscribe(() => { const c = s.page.instances[0]; if (c) states.push(`${s.page.status} ${c.state} ${c.value?.cue?.kind ?? '-'}`); });
+    const done = s.capture(bitmap());
+    await wait(5);
+    expect(s.page).toMatchObject({ status: 'processing', instances: [{ state: 'verifying', step: 'read' }] });
+    answer(reading);
+    await done;
+    await tick();
+    expect(s.page).toMatchObject({ status: 'settled', instances: [{ state: 'confirmed', decision: { preferred: { id: 'a' } } }] });
+    // The 90 € printing was possible until the code was read: the user is never asked about it.
+    expect(states.filter((x) => x.includes('check-variant'))).toEqual([]);
+  });
+
+  it('matches every card before reading the first one', async () => {
+    const order: string[] = [];
+    const s = session(async () => { order.push(s.page.instances.map((i) => (i.matchedAt !== null ? 'm' : '-')).join('')); return reading; }, 3);
+    await s.capture(bitmap());
+    expect(order).toEqual(['mmm', 'mmm', 'mmm']);
+  });
+
+  it('a reader that hangs holds the page up once and leaves the versions open', async () => {
+    let calls = 0;
+    const s = session(() => { calls++; return new Promise(() => {}); }, 3, { readTimeoutMs: 20 });
+    await s.capture(bitmap());
+    await tick();
+    expect(calls).toBe(1);
+    expect(s.page.status).toBe('settled');
+    expect(s.page.instances.every((i) => i.state === 'confirmed' && i.value?.cue?.kind === 'check-variant')).toBe(true);
+  });
+
+  it('waits for prices before it settles, but not forever', async () => {
+    const s = session(async () => reading, 1, { priceWaitMs: 20 }, { description: 'slow', quotes: () => new Promise(() => {}) });
+    await s.capture(bitmap());
+    expect(s.page.status).toBe('processing');
+    await wait(40);
+    expect(s.page.status).toBe('settled');
+  });
+
+  it('a reading that arrives after the page was left changes nothing', async () => {
+    let answer: (r: typeof reading) => void = () => {};
+    const s = session(() => new Promise((r) => { answer = r; }));
+    const done = s.capture(bitmap());
+    await wait(5);
+    s.nextPage();
+    answer(reading);
+    await done;
+    expect(s.page).toMatchObject({ status: 'empty', instances: [] });
+  });
+});
+
+describe('answers of the user', () => {
+  const art = { id: 'yugioh:en:art', game: 'yugioh', language: 'en', cardId: 'art', name: 'Shien', family: 'f', finish: 'unknown', printing: 'unknown', kind: 'artwork' as const };
+  const print = (finish: string) => ({ id: `yugioh:en:STON-EN013:${finish}`, game: 'yugioh', language: 'en', cardId: 'STON-EN013', name: 'Shien', family: 'f', finish, printing: 'Strike of Neos' });
+  const cards = new Catalog([art, print('Super Rare'), print('Ultimate Rare')]);
+  const q = (amount: number, first: number) => ({ amount, currency: 'EUR', basis: 'test', asOf: '2026-12-31', source: 'test', finish: 'Unlimited', finishes: [{ finish: '1st Edition', amount: first }] });
+  const priced: PriceService = { description: 'test', quotes: async (list) => new Map(list.map((id) => [id, id.endsWith('Super Rare') ? q(3.83, 4.19) : id.endsWith('Ultimate Rare') ? q(35, 94) : null])) };
+  const scanned = async () => {
+    const { recognizer } = fake(grid(1), async () => ({ ...hit(0), hits: [{ identity: art.id, row: 0, score: 0.9 }] }));
+    const s = new PageSession({ ...recognizer, readPrinting: async () => ({ code: 'STON-DE013', language: 'de', edition: null }) }, { catalog: cards, prices: priced, preferredLanguage: () => 'de' });
+    await s.capture(bitmap());
+    await tick();
+    const id = s.page.instances[0].id;
+    return { s, id, status: () => reviewStatus(s.instance(id)!, cards), price: () => s.instance(id)!.value?.preferred?.amount ?? null };
+  };
+
+  it('settle a card, one that changes nothing in price is not asked', async () => {
+    const { s, id, status, price } = await scanned();
+    expect(status()).toBe('ask');
+    s.answer(id, 'rarity', 'Super Rare');
+    expect([status(), price()]).toEqual(['done', 3.83]);
+    s.answer(id, 'rarity', 'Ultimate Rare');
+    expect(status()).toBe('ask');
+    s.answer(id, 'edition', '1st Edition');
+    expect([status(), price()]).toEqual(['done', 94]);
+  });
+
+  it('a card kept open keeps its versions and is not checked by the user', async () => {
+    const { s, id, status } = await scanned();
+    s.answer(id, 'rarity', KEEP_OPEN);
+    s.answer(id, 'edition', KEEP_OPEN);
+    expect(status()).toBe('kept');
+    expect(s.instance(id)!.userChoice).toBeNull();
+    expect((s.instance(id)!.decision as { plausible: unknown[] }).plausible).toHaveLength(2);
   });
 });

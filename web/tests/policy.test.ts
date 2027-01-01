@@ -303,8 +303,8 @@ describe('artwork matches (printing open)', () => {
   it('measures the spread from the cheapest printing when the artwork has no price', () => {
     const m = matched(decideMatch(hits(['yugioh:en:89631139', 0.8], ['yugioh:en:46986414', 0.5]), ygo, { preferredLanguage: 'en' }));
     const value = (prices: [string, number][]) => summarizeValue(m, new Map(prices.map(([id, a]) => [id, quote(a)])));
-    // Every printing is valuable, none 3x the cheapest: no cue.
-    expect(value([['yugioh:en:LOB-EN001:UR', 40], ['yugioh:en:SDK-001:UR', 30], ['yugioh:en:LCKC-EN001:C', 25]]).cue).toBeNull();
+    // Which printing it is hardly changes the price: no cue.
+    expect(value([['yugioh:en:LOB-EN001:UR', 29], ['yugioh:en:SDK-001:UR', 27], ['yugioh:en:LCKC-EN001:C', 25]]).cue).toBeNull();
     // A cheap and a valuable printing: cue.
     expect(value([['yugioh:en:LOB-EN001:UR', 45], ['yugioh:en:LCKC-EN001:C', 0.5]]).cue).toMatchObject({ kind: 'check-variant', amount: 45 });
     // Only one price known: a valuable one still raises the cue (unpriced printings may be cheap).

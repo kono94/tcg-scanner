@@ -20,7 +20,7 @@ test('a close-up settles the printing of a saved card', async ({ page }) => {
     const art = all.find((c) => c.name === name && c.kind === 'artwork')!;
     const versions = all.filter((c) => c.family === art.family && c.kind !== 'artwork').map((c) => c.id);
     localStorage.setItem('tcg-scanner-sessions-v2', JSON.stringify({ activeId: null, sessions: [{ id: 's-e2e', name: 'Close-up', startedAt: '2026-12-25T10:00:00Z', nextCapture: 2, named: true }] }));
-    localStorage.setItem('tcg-scanner-collection-v1', JSON.stringify([{ key: 'p1', sessionId: 's-e2e', pageNumber: 1, revision: 1, savedAt: '2026-12-25T10:00:00Z', partial: false, cards: [
+    localStorage.setItem('tcg-scanner-collection-v1', JSON.stringify([{ key: 'p1', sessionId: 's-e2e', pageNumber: 1, revision: 1, savedAt: '2026-12-25T10:00:00Z', partial: false, single: false, cards: [
       { number: 1, identity: art.id, name, cardId: art.cardId, state: 'confirmed', languageAssumed: false, checkedByUser: false, checkVariant: true, versions, preferredId: art.id, value: null, thumb: null, hasCrop: false }] }]));
   }, FAMILY);
   await page.reload();

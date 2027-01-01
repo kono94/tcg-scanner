@@ -14,9 +14,47 @@ The user should always understand what to point at, whether to hold still, which
 - **Camera area:** live framing guides and steady/countdown cues before capture; detection starts after capture, so do not invent live card boxes. Show thin white outlines on actual detections in the fixed captured image, clearly labeled as captured. Prefer corner brackets or light quadrilateral strokes over heavy filled boxes. A restrained white scan-line traverses the captured region once when a usable capture is accepted. It represents acquisition, not model execution progress.
 - **Per-card status:** small anchored badge with a physical-instance number and icon: queued, working, check, or attention. Confirmed outlines may use a restrained success accent; pair it with a check so meaning survives grayscale. Keep names, prices, and match percentages out of nine-card overlays.
 - **Bottom:** one short instruction and real page counts, such as `6 ready · 2 checking · 1 needs attention`. A compact activity indicator appears only while work is pending. Show one contextual primary action: capture, review, retry selected, or next page.
-- **Selection/review:** tapping a card opens its details: the user's crop beside the catalog image (or the photo region), name, card number, state, price, and the relevant retry / `None of these` / `Decide later` controls. Candidate thumbnails carry the card name and number. Cards of the expected game (the capture's matched cards, else the binder's saved cards) are listed first. That is display order only, never match evidence. A catalog search by name or number is available in the viewer as well as in the Collection. Page review lists each physical copy once and ends with `Scan again` and `Save & next` (save and next page are one step). Prices load independently.
+- **Selection/review:** see [Review of a scan](#review-of-a-scan). Candidate thumbnails carry the card name and number. Cards of the expected game (the capture's matched cards, else the binder's saved cards) are listed first. That is display order only, never match evidence. A catalog search by name or number is available there as well as in the Collection. Prices load independently.
 
 Use a dark camera scrim only behind instructions/chrome where needed for contrast. Do not dim or blur all card faces while processing. Keep labels inside the visible preview and resolve collisions; show a selected card's details rather than stacking nine wide labels.
+
+## Review of a scan
+
+The result opens by itself when reading and prices are done (not in repeat-while-steady mode): one card in the photo opens
+as that card, several open as a page. Every review screen closes with the X at the top left. Code:
+`src/recognition/checklist.ts` (which lines, states and questions; no UI), `src/ui/view.ts`, `src/ui/zoom.ts`.
+
+**One card.** The scan stands beside the catalog picture, then the state (`All set`, `2 questions for you`, `Kept open`),
+name, price (a range while the version is open) and one line per fact: set code or number, language, rarity, edition
+or version. A line says where its value comes from, always with icon, colour and words:
+
+| Line | Sign | Meaning |
+| --- | --- | --- |
+| Sure | green check | Read on the card, chosen by the user, or the only possibility; a read set code shows its spot on the scan |
+| Assumed | blue diamond | Not read; the note says why it is not asked (`only €0.36 apart`, `same price`) |
+| Open | orange triangle | The user decides |
+| Not available | grey circle | Not read and nothing to choose |
+
+Only one question is open at a time, the others say `comes next`. Its panel shows the spot of the card to look at and the
+answers with their prices. An answer turns the line green and opens the next question, or the next question disappears
+because it no longer changes the price by €5 (see [the value policy](MATCH_AND_VALUE_POLICY.md)). `Change` reopens a line,
+`Not sure, keep it open` keeps the price range. No percentages: the scores are not calibrated. `Not this card?`,
+`Show in photo` and `Price details` stay closed until tapped. The last step is `Save and scan next`.
+
+**Several cards.** The page shows every card with number, sign and price, the total of the settled cards plus the number of
+open ones, and how many need the user. `Check N cards` leads through those only; buttons at the top jump between them
+and turn green. After an answer nothing moves by itself: `Next: card 6`, then `Back to the page`. `Later` saves the page
+with its open cards. Settings → After a scan can start with the open cards right away.
+
+**Names.** `Page N` is a photo of several cards. A card scanned on its own is `Card N` of its binder, takes no page number and
+is a card row in the Collection.
+
+**Zoom.** Tapping the scan shows it full screen, always starting with the whole card at 1.0×, up to 6×: pinch, double tap,
+drag, slider, −/+. The level is always shown. `Whole card`, the set code and `Edition` jump to their spot.
+
+**Short screens** (up to 760 px high): a small scan with name, price and state beside it, no catalog picture, and a read set
+code and language in one line. Everything that can be tapped is at least 44 px. Checked at 390×844, 390×664 and 320×664
+in desktop Chrome, not on phones.
 
 ## Preferred language, value ranges and review
 
@@ -56,9 +94,9 @@ These states must be explicit fields, independent of display strings and raw con
 1. **Frame:** `Fit the page in view`. Page mode supports nine cards immediately; single mode uses the same lifecycle with one instance. Optional expected pocket count is user configuration, not inferred card presence.
 2. **Acquire:** use a configurable continuous steady dwell (initial default 0.8 seconds) and show `Scan in X s`; reset on scene movement. Accept one immutable high-resolution capture, then run detection and extract crops from it. Show one white scan-line sweep. A low-resolution stability sample must not become the recognition source by accident. Manual capture remains available; later quality checks still apply.
 3. **Process:** switch the main display to the clearly labeled captured image. Show `Finding cards`, then cards progress independently through queued → recognizing → verifying. Keep controls and per-card interactions responsive. All boxes and crops belong to this snapshot; no continuous object tracking is required. No new batch is admitted while it runs.
-4. **Settle:** completed cards show checks immediately. If work remains, `7 ready · 2 checking` conveys the wait cycle. When no work is pending, stop all working indicators. An unresolved card becomes needs-attention after a documented retry/time budget; no endless spinner or artificial post-result wait.
-5. **Review:** derive summaries from actual instance states, such as `3 ready`, `8 ready · 1 needs attention`, or `12 cards found`. A nine-card summary is only one example. `All detected cards ready` means the detected list is resolved, not proof that no physical card was missed. Never require a count of nine or convert missing/unknown cards into success. Expected-versus-found hints remain visible. The user can retry one instance, mark a pocket empty, or explicitly skip unresolved results.
-6. **Continue:** save the confirmed instances once and select `Next page`. A partial save is labeled partial; skipped/empty positions are recorded separately and are never recognized IDs. Advance page generation before accepting new work. The next page starts acquisition immediately; callbacks from the previous page cannot alter it.
+4. **Settle:** reading the card (set code, edition, collector number, finish) is part of the scan: a card gets its final state and the page its main button only after the reading, so the questions never change by themselves afterwards. While it runs the title says `Reading card N of M`. All cards are matched first, then read one at a time. A reading is given up after 20 s, and loading prices hold the page for at most 3 s. Completed cards show checks immediately. If work remains, `7 ready · 2 checking` conveys the wait cycle. When no work is pending, stop all working indicators. An unresolved card becomes needs-attention after a documented retry/time budget; no endless spinner or artificial post-result wait.
+5. **Review:** derive summaries from actual instance states, such as `3 ready`, `8 ready · 1 needs attention`, or `12 cards found`. A nine-card summary is only one example. `All detected cards ready` means the detected list is resolved, not proof that no physical card was missed. Never require a count of nine or convert missing/unknown cards into success. Expected-versus-found hints remain visible. The user can answer, pick another card, or keep a card open.
+6. **Continue:** save the capture once with `Save and scan next` (one card) or `Scan next page`. A partial save is labeled partial; skipped/empty positions are recorded separately and are never recognized IDs. Advance page generation before accepting new work. The next page starts acquisition immediately; callbacks from the previous page cannot alter it.
 
 Automatic page-turn detection may later suggest a new page, but it must not silently create duplicate counts. The first implementation uses an explicit next-page boundary. Reopening/reviewing or saving the same page again is idempotent. An explicit rescan updates that page rather than making another copy.
 
@@ -102,7 +140,7 @@ The rectified crop's flight (photo → loupe → filmstrip) decorates real work 
 - A card that finishes mid-flight is redirected to its slot from where it is. Flights start from the detected quad, so the un-tilting shows the actual perspective correction.
 - Reduced motion: no flights.
 
-Measured in desktop Chrome/WebGPU (Apple-silicon Mac, test-video mock, 2026-10-16): detection about 40 ms, about 80 ms per card, nine cards settled about 1 s after capture. Phone timings are not measured yet.
+Measured in desktop Chrome/WebGPU (Apple-silicon Mac, test-video mock, 2026-10-16): detection about 40 ms, about 80 ms per card, nine cards settled about 1 s after capture. Reading a Yu-Gi-Oh! card adds about 0.5 to 2.5 s per card (same setup, 2027-01-01). Phone timings are not measured yet.
 
 ## Motion, responsiveness, and accessibility
 

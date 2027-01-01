@@ -18,14 +18,15 @@ import { SnapshotPriceService } from './prices/service';
 import { Catalog, type CatalogCard } from './recognition/catalog';
 import { applyPrinting, closeUpTarget, decideMatch, displayCard, dominantGame, lastingReading, userChoiceMatch } from './recognition/policy';
 import { summarizeValue } from './recognition/value';
-import { PageSession } from './session/page';
+import { PageSession, reviewStatus } from './session/page';
+import { KEEP_OPEN } from './recognition/checklist';
 import { visibleRegion } from './ui/geometry';
 import { captureFeedback, primeCaptureFeedback } from './ui/haptics';
 import { isWithin, RouteHistory } from './ui/history';
 import { InstallOffer, isIOS } from './ui/install';
 import { Presenter } from './ui/presenter';
 import { loadSettings, saveSettings, type Settings } from './ui/settings';
-import { needsReview, View, type AppSnapshot, type CollectionState, type ViewerMode } from './ui/view';
+import { View, type AppSnapshot, type CollectionState } from './ui/view';
 
 const BUNDLE = new URL('bundle/', document.baseURI).href;
 /** Long side of a capture taken as a photo (Settings → High-resolution photos). */
@@ -146,12 +147,14 @@ export class App {
   private presenter = new Presenter();
   private raf = 0;
   private selected: string | null = null;
-  private viewerMode: ViewerMode = 'card';
+  private zoomed = false;
   private compare: string | null = null;
   private expanded = false;
   /** Large display crops per instance revision; dropped with the capture. */
   private bigCrops = new Map<string, ImageBitmap>();
   private pendingCrops = new Set<string>();
+  /** The open card in the capture's own detail (zoom, close look at a spot); one at a time. */
+  private detail: { key: string; image: ImageBitmap | null } | null = null;
   private lastStatus = '';
   /** Guided check: the cards that needed the user when it started, in page order. */
   private check: string[] | null = null;
@@ -215,7 +218,7 @@ export class App {
       this.releaseCamera();
     });
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { this.view.themeChanged(); this.render(); });
-    window.addEventListener('resize', () => { this.view.redrawStill(); this.render(); });
+    window.addEventListener('resize', () => { this.view.redrawStill(); this.view.resized(); this.render(); });
     // Back/Forward (and Android's Back gesture) move between the app's screens.
     this.history = new RouteHistory(window.history, () => this.route(), (route) => this.goTo(route));
     window.addEventListener('popstate', (e) => this.history.onPopState(e.state));
@@ -229,23 +232,28 @@ export class App {
       priceHistory: (id) => this.prices.history(id),
       valueHistory: (cards) => this.prices.valueHistory(cards),
       select: (id) => this.open(id),
-      viewerMode: (mode) => { this.viewerMode = mode; this.render(); },
+      zoom: (on) => { this.zoomed = on; this.render(); },
       compare: (family) => { this.compare = family; this.render(); },
       step: (delta) => this.stepViewer(delta),
-      choose: (id, identity, languageConfirmed, advance) => {
+      choose: (id, identity, languageConfirmed) => {
         this.recordDecision(id, identity, languageConfirmed);
         this.session.choose(id, identity, languageConfirmed);
         this.compare = null;
-        if (advance) this.stepViewer(1, true);
-        else this.render();
+        this.render();
       },
-      chooseFinish: (id, finish) => { this.session.chooseFinish(id, finish); this.render(); },
-      chooseNone: (id) => { this.recordDecision(id, null, false); this.session.chooseNone(id); this.compare = null; this.stepViewer(1, true); },
+      answer: (id, key, value) => {
+        this.session.answer(id, key, value);
+        const m = this.session.instance(id)?.decision;
+        // A set code or rarity that names one printing is a correction to learn from.
+        if ((key === 'code' || key === 'rarity') && value !== KEEP_OPEN && m?.kind === 'matched' && m.plausible.length === 1) this.recordDecision(id, m.plausible[0].id, true);
+        this.render();
+      },
+      chooseNone: (id) => { this.recordDecision(id, null, false); this.session.chooseNone(id); this.compare = null; this.render(); },
       expand: (on) => { this.expanded = on; this.render(); },
       retry: (id) => this.session.retry(id),
-      skip: (id) => { this.session.skip(id); if (this.check) this.stepViewer(1, true); },
+      skip: (id) => { this.session.skip(id); this.render(); },
       closeOverlay: () => { this.overlay = this.camera ? 'none' : 'start'; this.cycle.setFrozen(this.selected !== null); this.render(); },
-      review: () => { this.overlay = 'review'; this.cycle.setFrozen(true); this.render(); },
+      review: () => this.showReview(),
       startCheck: () => this.startCheck(),
       tab: (name) => {
         this.selected = null;
@@ -356,12 +364,13 @@ export class App {
     if (o === 'collection' && this.collection.open) route += '/page';
     if ((o === 'collection' || o === 'batch') && this.collection.card) route += '/card';
     if ((o === 'none' || o === 'review') && this.selected) route += '/card';
+    if (this.zoomed && route.endsWith('/card')) route += '/zoom';
     return route;
   }
 
   /** Back/Forward: leave screens until the target (or its ancestor) shows; a tab can be opened again from Home. */
   private goTo(target: string) {
-    for (let step = 0; step < 4 && !isWithin(this.route(), target); step++) if (!this.leaveScreen()) return;
+    for (let step = 0; step < 5 && !isWithin(this.route(), target); step++) if (!this.leaveScreen()) return;
     const tab = target.split('/')[0];
     if (this.route() === 'home' && (tab === 'scan' || tab === 'collection' || tab === 'settings')) this.view.handlers.tab(tab);
   }
@@ -369,7 +378,8 @@ export class App {
   /** One screen up, as that screen's own back control; false when it did not move (yet). */
   private leaveScreen(): boolean {
     const h = this.view.handlers, before = this.route();
-    if (this.collection.card) h.openSavedCard(this.collection.card.pageKey, null);
+    if (this.zoomed) h.zoom(false);
+    else if (this.collection.card) h.openSavedCard(this.collection.card.pageKey, null);
     else if (this.selected) h.select(null);
     else if (this.overlay === 'collection' && this.collection.open) h.openSaved(null);
     else if (this.overlay === 'review') h.closeOverlay();
@@ -399,12 +409,14 @@ export class App {
   /** Open (or close with null) the card viewer. */
   private open(id: string | null) {
     if (id === null) this.check = null;
-    if (id !== this.selected) this.viewerSearch = { query: '', results: [] };
+    else if (!this.check && this.needsUser().includes(id)) this.check = this.needsUser();
+    if (id !== this.selected) { this.viewerSearch = { query: '', results: [] }; this.zoomed = false; }
     this.selected = id;
     this.compare = null;
     this.cycle.setFrozen(id !== null || this.overlay === 'review');
     if (id) {
       this.loadBigCrop(id);
+      this.loadDetail(id);
       // Prepare the neighbours so stepping through cards shows the sharp crop immediately.
       const list = this.session.page.instances, i = list.findIndex((c) => c.id === id);
       for (const n of [list[i + 1], list[i - 1]]) if (n) this.loadBigCrop(n.id);
@@ -412,7 +424,6 @@ export class App {
     this.render();
   }
 
-  /** Move through cards; at the end of a review pass, close and show the page review. */
   /** Store the user's decision as a training example (crop at display size, candidates, answer). */
   private recordDecision(id: string, identity: string | null, languageConfirmed: boolean) {
     const card = this.session.instance(id);
@@ -427,30 +438,33 @@ export class App {
     trace('feedback', { card: card.number, identity, none: identity === null });
   }
 
-  /** Walk through the cards that need the user: pick a match or skip, one after another. */
+  /** The cards of this capture that need the user, in page order. */
+  private needsUser(): string[] {
+    return this.session.page.instances.filter((c) => reviewStatus(c, this.catalog) === 'ask').map((c) => c.id);
+  }
+
+  /** Walk through the cards that need the user, one after another. */
   private startCheck() {
-    const ids = this.session.page.instances.filter(needsReview).map((c) => c.id);
+    const ids = this.needsUser();
     if (!ids.length) return;
     this.check = ids;
     this.open(ids[0]);
   }
 
-  private stepViewer(delta: number, afterDecision = false) {
+  /** The result of a capture: one card opens by itself, several are shown together. */
+  private showReview() {
     const list = this.session.page.instances;
-    if (this.check) {
-      const i = this.check.indexOf(this.selected ?? '');
-      // After a decision: next card in the check that still needs the user; arrows: neighbours.
-      const next = afterDecision
-        ? this.check.slice(i + 1).find((id) => { const c = this.session.instance(id); return !!c && needsReview(c); })
-        : this.check[i + delta];
-      if (next) return this.open(next);
-      if (afterDecision) { this.check = null; this.open(null); } // done: back to the page, "Next scan"
-      return;
-    }
-    const i = list.findIndex((c) => c.id === this.selected);
-    const next = list[i + delta];
-    if (next) this.open(next.id);
-    else if (afterDecision) this.open(null);
+    if (list.length === 1) { this.open(list[0].id); return; }
+    this.overlay = 'review';
+    this.cycle.setFrozen(true);
+    this.render();
+  }
+
+  /** Neighbouring card: within the check while it runs, else on the whole page. */
+  private stepViewer(delta: number) {
+    const ids = this.check ?? this.session.page.instances.map((c) => c.id);
+    const next = ids[ids.indexOf(this.selected ?? '') + delta];
+    if (next) this.open(next);
   }
 
   /** Save this page (idempotent) and start the next one. */
@@ -461,9 +475,10 @@ export class App {
     try {
       const page = this.session.page;
       const cards = page.instances.filter((i) => i.state !== 'back').length;
+      const binder = page.scanSessionId ?? activeScanSession()?.id, number = 1 + loadPages().filter((p) => p.sessionId === binder).reduce((n, p) => n + p.cards.length, 0);
       if (page.instances.length && !await this.save()) return;
       if (cards) {
-        this.toast = { text: `Page ${page.pageNumber} saved · ${cards} card${cards === 1 ? '' : 's'}`, until: performance.now() + 2600 };
+        this.toast = { text: page.instances.length === 1 ? `Added as card ${number}` : `Page ${page.pageNumber} saved · ${cards} card${cards === 1 ? '' : 's'}`, until: performance.now() + 2600 };
         setTimeout(() => this.render(), 2700);
       }
       this.nextPage();
@@ -638,7 +653,25 @@ export class App {
     }, () => this.pendingCrops.delete(key));
   }
 
+  /** The card at the resolution it has in the capture, for the zoom; replaced when another card opens. */
+  private loadDetail(id: string) {
+    const card = this.session.instance(id), { captureId } = this.session.page;
+    if (!card || captureId === null) return;
+    const key = `${id}|${card.revision}`;
+    if (this.detail?.key === key) return;
+    this.detail?.image?.close();
+    const entry: NonNullable<App['detail']> = this.detail = { key, image: null };
+    const [tl, , , bl] = card.quad, height = Math.round(Math.min(1760, Math.max(880, Math.hypot(tl[0] - bl[0], tl[1] - bl[1]))));
+    this.recognizer.displayCrop(captureId, card.quad, Math.round(height * 630 / 880), height).then((image) => {
+      if (this.detail !== entry) { image.close(); return; }
+      entry.image = image;
+      this.render();
+    }, () => { if (this.detail === entry) this.detail = null; });
+  }
+
   private dropBigCrops() {
+    this.detail?.image?.close();
+    this.detail = null;
     for (const b of this.bigCrops.values()) b.close();
     this.bigCrops.clear();
     this.pendingCrops.clear();
@@ -878,6 +911,8 @@ export class App {
     const sourceRequest = this.sourceRequest;
     this.presenter.reset();
     this.selected = null;
+    this.zoomed = false;
+    this.check = null;
     this.expanded = false;
     this.dropBigCrops();
     let full: ImageBitmap;
@@ -1047,9 +1082,10 @@ export class App {
     if ((page.status === 'settled' || page.status === 'failed') && this.cycle.current === 'processing') {
       this.cycle.settle(performance.now());
     }
-    // "Review each card": step through the page right after it settles.
-    if (justSettled && this.settings.reviewMode === 'review' && page.instances.length && !this.selected && this.overlay === 'none') {
-      this.startCheck(); // only cards that need the user; nothing opens if everything matched
+    // The result opens by itself, except while the same page is scanned again and again.
+    if (justSettled && page.instances.length && !this.selected && this.overlay === 'none' && this.settings.mode !== 'repeat' && !document.hidden) {
+      this.showReview();
+      if (this.settings.reviewMode === 'review' && page.instances.length > 1) this.startCheck();
     }
     this.render();
     this.loop();
@@ -1089,9 +1125,9 @@ export class App {
     }
     if (status === 'settled' && this.session.page.instances.length === 0) { this.rescan(); return; }
     if (status === 'failed') { this.rescan(); return; }
-    if (status === 'processing') { this.overlay = 'review'; this.cycle.setFrozen(true); this.render(); return; }
+    if (status === 'processing') { this.showReview(); return; }
     // Settled: check the cards that need the user, then move on.
-    if (this.session.page.instances.some(needsReview)) this.startCheck();
+    if (this.needsUser().length) { this.showReview(); this.startCheck(); }
     else this.nextScan();
   }
 
@@ -1125,6 +1161,8 @@ export class App {
     if (this.session.busy) this.session.cancel();
     this.overlay = 'none';
     this.selected = null;
+    this.zoomed = false;
+    this.check = null;
     this.expanded = false;
     this.dropBigCrops();
     this.cycle.setFrozen(false);
@@ -1188,6 +1226,7 @@ export class App {
     this.cardToken++;
     this.collection.card?.image?.close();
     this.collection.card = null;
+    this.zoomed = false;
     this.collection.rev++;
   }
 
@@ -1420,10 +1459,11 @@ export class App {
       hiddenStop: this.hiddenStop,
       collection: this.collection,
       selected: this.selected,
-      checking: this.check && this.selected ? { index: this.check.indexOf(this.selected), total: this.check.length } : null,
-      viewerMode: this.viewerMode,
+      check: this.check,
+      zoomed: this.zoomed,
       compare: this.compare,
       bigCrop: this.selected ? this.bigCrops.get(`${this.selected}|${this.session.instance(this.selected)?.revision}`) ?? null : null,
+      detail: this.detail?.image ?? null,
       expanded: this.expanded,
       overlay: this.overlay,
       batch: this.settings.workflow === 'batch' || this.overlay === 'batch' ? this.batch.status() : null,

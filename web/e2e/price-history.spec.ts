@@ -7,7 +7,7 @@ const SHARD = 496; // shard_of(ID, 512)
 const thumb = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
 const seeded = {
   sessions: { activeId: null, sessions: [{ id: 's-e2e', name: 'Price Binder', startedAt: '2026-10-19T10:00:00Z', nextCapture: 2, named: true }] },
-  pages: [{ key: 'page-e2e-1', sessionId: 's-e2e', pageNumber: 1, revision: 1, savedAt: '2026-10-19T10:00:00Z', partial: false, cards: [
+  pages: [{ key: 'page-e2e-1', sessionId: 's-e2e', pageNumber: 1, revision: 1, savedAt: '2026-10-19T10:00:00Z', partial: false, single: false, cards: [
     { number: 1, identity: ID, name: 'Furret', cardId: 'swsh3-136', state: 'confirmed', languageAssumed: false, checkedByUser: true, versions: [ID], preferredId: ID,
       value: { currency: 'EUR', preferred: 1, low: 1, high: 1, cue: false }, thumb, hasCrop: false },
   ] }],

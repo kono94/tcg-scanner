@@ -11,7 +11,7 @@ import { NUMBER_CARD, NUMBER_INPUT, NUMBER_REGION, numberTensor, readNumber } fr
 import { PATTERN_CARD, PATTERN_INPUT, patternTensor, reverseFromPattern } from '../recognition/foil-pattern';
 import { LOGO_INPUT, LOGO_REGION, logoTensor, reverseFromLogo } from '../recognition/set-logo';
 import { STAMP_CARD, stampReader, stampRegion } from '../recognition/stamp';
-import { CARD, combineReadings, INPUT, readPrinting, stripTensor, ZONE, type PrintingReading, type Strip } from '../recognition/printing';
+import { CARD, combineReadings, INPUT, readPrinting, rowLine, stripTensor, ZONE, type PrintingReading, type Strip } from '../recognition/printing';
 import type { BundleManifest, FromWorker, Provider, Quality, ToWorker } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -421,8 +421,8 @@ async function readMark(msg: Extract<ToWorker, { type: 'read-mark' }>) {
 }
 
 async function readPixels(zone: RGBImage, codes: string[]): Promise<PrintingReading> {
-  const { code, language, edition } = await readPrinting((column, rows) => runTextModel(stripTensor(zone, column, rows), rows.length, INPUT), manifest!.printing!.characters, codes);
-  return { code, language, edition };
+  const { code, language, edition, row } = await readPrinting((column, rows) => runTextModel(stripTensor(zone, column, rows), rows.length, INPUT), manifest!.printing!.characters, codes);
+  return { code, language, edition, ...(code ? { line: rowLine(row) } : {}) };
 }
 
 /** Log probabilities of `count` strips. */

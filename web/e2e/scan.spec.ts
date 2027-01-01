@@ -32,12 +32,15 @@ test('scans a page from the test-video camera', async ({ page }) => {
   if (shots) await page.screenshot({ path: `${shots}/3-settled.png` });
   const found = await page.locator('.strip .slot').count();
   console.log('cards found:', found, '| sub:', await page.locator('.sub').textContent());
-  if (found) {
-    await page.locator('.strip .slot').first().click();
-    await expect(page.locator('.viewer')).toBeVisible();
+  if (found > 1) {
+    await expect(page.locator('.review')).toBeVisible();
+    await page.locator('.tile').first().click();
+    await expect(page.locator('.viewer')).toHaveAttribute('aria-label', /^Card 1 of/);
     await page.waitForTimeout(600);
     if (shots) await page.screenshot({ path: `${shots}/4-viewer.png` });
     // Compare with the first candidate, then step to the next card.
+    const other = page.getByRole('button', { name: 'Not this card?' });
+    if (await other.count()) await other.click();
     const cand = page.locator('.cand').first();
     if (await cand.count()) {
       await cand.click();
@@ -45,17 +48,22 @@ test('scans a page from the test-video camera', async ({ page }) => {
       if (shots) await page.screenshot({ path: `${shots}/5-compare.png` });
       await page.getByRole('button', { name: 'Not this' }).click();
     }
-    await page.getByRole('button', { name: 'In photo' }).click();
+    await page.getByRole('button', { name: 'Show in photo' }).click();
     await page.waitForTimeout(300);
     if (shots) await page.screenshot({ path: `${shots}/6-in-photo.png` });
-    await page.getByRole('button', { name: 'Next card' }).first().click();
-    await expect(page.locator('.vtop .t')).toContainText('CARD 2');
-    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    // Arrow keys and swipes step through the page, or through the cards to check.
+    const open = page.locator('.viewer'), at = await open.getAttribute('aria-label');
+    await open.press('ArrowRight');
+    if ((await page.locator('.jumps').count()) || found > 1) await expect(open).toHaveAttribute('aria-label', /^Card \d+ of/);
+    console.log(at, '->', await open.getAttribute('aria-label'));
+    await page.getByRole('button', { name: 'Close, back to the page' }).click();
+    await page.getByRole('button', { name: 'Close, back to the photo' }).click();
     await page.getByRole('button', { name: 'Show captured image full screen' }).click();
     await page.waitForTimeout(300);
     if (shots) await page.screenshot({ path: `${shots}/7-expanded.png` });
     await page.getByRole('button', { name: 'Shrink captured image' }).click();
     await page.getByRole('button', { name: 'All cards on this page' }).click();
+    await expect(page.locator('.review')).toBeVisible();
     if (shots) { await page.waitForTimeout(400); await page.screenshot({ path: `${shots}/8-review.png` }); }
   }
   console.log(logs.filter((l) => /error|warn/i.test(l)).slice(0, 20).join('\n'));

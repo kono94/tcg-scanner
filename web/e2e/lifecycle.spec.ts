@@ -75,19 +75,20 @@ test('named binders keep pages across workflows, reload, finish and resume', asy
   await page.getByRole('button', { name: 'Start', exact: true }).click();
   await expect(scan).toBeEnabled();
   await scan.click();
-  await expect(page.getByRole('button', { name: /^Check \d+ cards?$|^Next scan$/ })).toBeVisible({ timeout: 120000 });
+  await expect(page.locator('.review')).toBeVisible({ timeout: 120000 });
+  await page.getByRole('button', { name: 'Close, back to the photo' }).click();
   // A new session preserves the unresolved foreground capture first.
   await page.locator('.homebtn').click();
   await page.getByRole('button', { name: 'New binder…', exact: true }).click();
   await page.getByRole('textbox', { name: 'New binder name (optional)' }).fill('Blue Binder');
   await page.getByRole('button', { name: 'Start', exact: true }).click();
-  await expect(page.locator('.chip')).toContainText('Blue Binder · Page 1');
+  await expect(page.locator('.chip')).toContainText('Blue Binder · 0 cards');
   await page.locator('.homebtn').click();
   await page.getByRole('button', { name: 'Finish Blue Binder', exact: true }).click();
   await page.locator('.hbtn', { hasText: 'Collection' }).click();
   await expect(page.locator('.prow')).toHaveCount(1);
   await page.getByRole('button', { name: 'Continue Red Binder', exact: true }).click();
-  await expect(page.locator('.chip')).toContainText('Red Binder · Page 2');
+  await expect(page.locator('.chip')).toContainText(/Red Binder · \d+ cards/);
   await page.locator('.homebtn').click();
   await page.getByRole('button', { name: 'Batch review', exact: true }).click();
   await page.getByRole('button', { name: /Continue Red Binder/ }).click();
@@ -117,5 +118,5 @@ test('named binders keep pages across workflows, reload, finish and resume', asy
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('tcg-scanner-sessions-v2')!).sessions.some((s: { name: string }) => s.name === 'Trade Binder'))).toBe(true);
   await page.screenshot({ path: info.outputPath('collection.png'), animations: 'disabled' });
   await page.getByRole('button', { name: 'Continue Trade Binder', exact: true }).click();
-  await expect(page.locator('.chip')).toContainText('Trade Binder · Page 3');
+  await expect(page.locator('.chip')).toContainText(/Trade Binder · /);
 });

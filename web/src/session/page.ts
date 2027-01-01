@@ -2,9 +2,10 @@
 // a single bounded recognizer and explicit per-card states (docs/SCANNER_UX.md).
 import { Catalog } from '../recognition/catalog';
 import type { Hit } from '../recognition/gallery';
-import { applyPrinting, cardMarks, decideMatch, lastingReading, printingCodes, readMarks, type CardMark, userChoiceMatch, type BackThresholds, type MatchDecision, type MatchThresholds } from '../recognition/policy';
+import { applyPrinting, cardMarks, decideMatch, lastingReading, printingCodes, readMarks, type CardMark, userChoiceMatch, type BackThresholds, type MatchDecision, type MatchResult, type MatchThresholds } from '../recognition/policy';
 import type { PrintingReading } from '../recognition/printing';
-import { summarizeValue, type ValueSettings, type ValueSummary } from '../recognition/value';
+import { summarizeValue, type Quote, type ValueSettings, type ValueSummary } from '../recognition/value';
+import { applyAnswers, checklist, KEEP_OPEN, checklistIds, type Answers, type Checklist, type FactKey } from '../recognition/checklist';
 import type { PriceService } from '../prices/service';
 import type { Quality, RecognitionStep } from '../inference/protocol';
 import type { Quad } from '../vision/image';
@@ -15,7 +16,8 @@ import { portraitQuad, readingOrder, type OrientedBox } from '../vision/quad';
  * reviewed, counted as ready/attention or saved to the collection.
  */
 export type CardState = 'queued' | 'recognizing' | 'verifying' | 'confirmed' | 'needs-attention' | 'skipped' | 'back';
-export type Step = 'rectify' | 'embed' | 'search' | 'verify';
+/** 'read': set code, collector number, edition or foil are read on the matched card. */
+export type Step = 'rectify' | 'embed' | 'search' | 'verify' | 'read';
 export type AttentionReason = 'glare' | 'move-closer' | 'not-found' | 'match-unclear' | 'timeout' | 'error';
 export type ValueState = 'idle' | 'loading' | 'ready' | 'failed';
 
@@ -27,12 +29,21 @@ export interface CardInstance {
   /** Card outline: predicted corners, or the rotated box; capture source pixels, TL, TR, BR, BL. */
   quad: Quad;
   state: CardState;
+  /** The running step; null while nothing runs for this card (also 'verifying' while it waits to be read). */
   step: Step | null;
   revision: number;
   queuedAt: number;
   startedAt: number | null;
+  /** The closest catalog cards are known; the card may still have to be read. */
+  matchedAt: number | null;
   settledAt: number | null;
   crop: ImageBitmap | null;
+  /** The scanner's own result, or the card the user picked. */
+  found: MatchDecision | null;
+  /** What the user answered about the version; `decision` is `found` narrowed by it. */
+  answers: Answers;
+  /** Prices of every version in question; null until they are loaded. */
+  quotes: ReadonlyMap<string, Quote | null> | null;
   decision: MatchDecision | null;
   quality: Quality | null;
   reason: AttentionReason | null;
@@ -103,6 +114,10 @@ export interface SessionOptions {
   valueSettings?: ValueSettings;
   /** Per-card budget before an explicit timeout state. */
   cardTimeoutMs?: number;
+  /** Budget for reading one card; without a reading its version stays open. */
+  readTimeoutMs?: number;
+  /** How long a page whose cards are done waits for their prices, which decide what the user has to check. */
+  priceWaitMs?: number;
   /** Explicit resource limit on instances per capture. */
   maxInstances?: number;
   now?: () => number;
@@ -121,10 +136,16 @@ export function attentionReason(decision: MatchDecision, quality: Quality | null
 
 class Stale extends Error {}
 
+/** A matched card that still has to be read before its result is final. */
+interface ReadJob { id: string; revision: number; read: () => Promise<PrintingReading | null> }
+
 export class PageSession {
   page: PageState;
   private captureCounter = 0;
   private queue: string[] = [];
+  private toRead: ReadJob[] = [];
+  /** A reading of this capture took too long: the rest of the page is not held up by it. */
+  private readerLate = false;
   private running = false;
   private listeners = new Set<() => void>();
   private readonly now: () => number;
@@ -167,6 +188,8 @@ export class PageSession {
     if (this.page.captureId !== null) this.recognizer.release(this.page.captureId);
     for (const i of this.page.instances) i.crop?.close();
     this.queue = [];
+    this.toRead = [];
+    this.readerLate = false;
     this.page = { ...this.page, captureId, revision: this.page.revision + 1, captureSize: { width: bitmap.width, height: bitmap.height },
       capturedAt: this.now(), status: 'detecting', instances: [], overLimit: 0, detectMs: null, error: null };
     this.emit();
@@ -185,8 +208,8 @@ export class PageSession {
     const t = this.now();
     const instances = ordered.slice(0, limit).map(({ box, corners }, i): CardInstance => ({
       id: `${captureId}:${i + 1}`, number: i + 1, box, quad: portraitQuad(corners),
-      state: 'queued', step: null, revision: 0, queuedAt: t, startedAt: null, settledAt: null, crop: null,
-      decision: null, quality: null, reason: null, value: null, valueState: 'idle', ms: null, hits: null, userChoice: null,
+      state: 'queued', step: null, revision: 0, queuedAt: t, startedAt: null, matchedAt: null, settledAt: null, crop: null,
+      found: null, answers: {}, quotes: null, decision: null, quality: null, reason: null, value: null, valueState: 'idle', ms: null, hits: null, userChoice: null,
     }));
     this.page = { ...this.page, instances, overLimit: Math.max(0, ordered.length - limit), detectMs: detected.ms,
       status: instances.length ? 'processing' : 'settled' };
@@ -199,31 +222,41 @@ export class PageSession {
     this.page = { ...this.page, instances: this.page.instances.map((i) => (i.id === id ? { ...i, ...patch } : i)) };
   }
 
-  private settleIfDone() {
+  private settleIfDone(withPrices = true) {
     if (this.page.status !== 'processing') return;
-    if (this.page.instances.every((i) => i.state === 'confirmed' || i.state === 'needs-attention' || i.state === 'skipped' || i.state === 'back')) {
+    if (this.page.instances.every((i) => (i.state === 'confirmed' || i.state === 'needs-attention' || i.state === 'skipped' || i.state === 'back')
+      && !(withPrices && i.valueState === 'loading'))) {
       this.page = { ...this.page, status: 'settled' };
     }
   }
 
-  /** One recognizer, sequential and fair: retries rejoin the back of the queue. */
+  /**
+   * One recognizer, sequential and fair: retries rejoin the back of the queue. Every card is matched
+   * before the first one is read, because reading takes longer.
+   */
   private async drain(): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
-      while (this.queue.length) {
+      while (this.queue.length || this.toRead.length) {
+        if (!this.queue.length) { await this.readOne(this.toRead.shift()!); continue; }
         const id = this.queue.shift()!;
         const card = this.instance(id);
         if (!card || card.state !== 'queued' || this.page.captureId === null) continue;
         await this.recognizeOne(card, this.page.generation, this.page.captureId);
       }
-      // Every card has its match; now the printings, which take longer.
-      void this.readPrintings(this.page.generation, this.page.captureId);
     } finally {
       this.running = false;
     }
     this.settleIfDone();
     this.emit();
+    if (this.page.status !== 'processing') return;
+    const { captureId } = this.page;
+    setTimeout(() => {
+      if (this.page.captureId !== captureId || this.page.status !== 'processing') return;
+      this.settleIfDone(false);
+      this.emit();
+    }, this.options.priceWaitMs ?? 3000);
   }
 
   private async recognizeOne(card: CardInstance, generation: number, captureId: number) {
@@ -233,7 +266,7 @@ export class PageSession {
       if (this.page.generation !== generation || this.page.captureId !== captureId || !c || c.revision !== revision) throw new Stale();
       return c;
     };
-    this.update(card.id, { state: 'recognizing', step: 'rectify', startedAt: this.now(), settledAt: null, reason: null, decision: null });
+    this.update(card.id, { state: 'recognizing', step: 'rectify', startedAt: this.now(), matchedAt: null, settledAt: null, reason: null, found: null, answers: {}, quotes: null, decision: null });
     this.emit();
     const timeoutMs = this.options.cardTimeoutMs ?? 10000;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -255,13 +288,13 @@ export class PageSession {
       current();
       const decision = decideMatch(out.hits, this.options.catalog, { preferredLanguage: this.options.preferredLanguage(), languageFromSetting: true,
         thresholds: this.options.thresholds, backThresholds: this.options.backThresholds });
-      const matched = decision.kind === 'matched';
-      const back = decision.kind === 'back';
-      const reason = attentionReason(decision, out.quality);
-      this.update(card.id, { state: matched ? 'confirmed' : back ? 'back' : 'needs-attention', step: null, decision, quality: out.quality, reason,
-        settledAt: this.now(), ms: out.ms, valueState: matched ? 'loading' : 'idle', hits: out.hits });
-      this.emit();
-      if (matched) void this.price(card.id, revision, generation);
+      this.update(card.id, { decision, quality: out.quality, hits: out.hits, ms: out.ms, matchedAt: this.now() });
+      const read = this.readerFor(card.id, captureId);
+      if (read) {
+        this.update(card.id, { state: 'verifying', step: null });
+        this.toRead.push({ id: card.id, revision, read });
+        this.emit();
+      } else this.finish(card.id, decision);
     } catch (err) {
       if (err instanceof Stale) return;
       const timedOut = (err as Error).message === 'timeout';
@@ -273,49 +306,71 @@ export class PageSession {
     }
   }
 
-  private reading: Promise<void> = Promise.resolve();
-
-  private readPrintings(generation: number, captureId: number | null): Promise<void> {
-    return this.reading = this.reading.then(async () => {
-      for (const { id } of this.page.instances) {
-        const card = this.instance(id);
-        if (!card?.hits || !card.decision || card.decision.kind === 'back' || card.userChoice || this.wasRead.has(card.hits) || captureId === null) continue;
-        const source = { captureId, quad: card.quad }, codes = printingCodes(card.hits, this.options.catalog), marks = card.quality?.cut || !this.recognizer.readMark ? [] : cardMarks(card.decision, this.options.catalog);
-        const read = codes.length ? this.recognizer.readPrinting?.(source, codes) : marks.length ? readMarks(marks, (mark) => this.recognizer.readMark!(source, mark)) : undefined;
-        if (!read) continue;
-        this.wasRead.add(card.hits);
-        // A released capture or a reader that does not load leaves the printing open.
-        const reading = await read.catch(() => null);
-        const c = this.instance(id);
-        if (this.page.generation !== generation || this.page.captureId !== captureId) return;
-        if (!reading || !c || c.decision !== card.decision || c.revision !== card.revision || c.userChoice) continue;
-        const decision = applyPrinting(card.decision!, card.hits, reading, this.options.catalog, this.options.preferredLanguage());
-        if (decision === card.decision) continue;
-        this.update(id, { decision, state: 'confirmed', reason: null, valueState: 'loading' });
-        this.emit();
-        await this.price(id, c.revision, generation);
-      }
-    });
+  /** The card's result is final: the page never changes it by itself afterwards. */
+  private finish(id: string, decision: MatchDecision) {
+    const card = this.instance(id)!;
+    const matched = decision.kind === 'matched';
+    this.update(id, { state: matched ? 'confirmed' : decision.kind === 'back' ? 'back' : 'needs-attention', step: null, found: decision, answers: {}, decision,
+      reason: attentionReason(decision, card.quality), settledAt: this.now(), valueState: matched ? 'loading' : 'idle' });
+    this.emit();
+    if (matched) void this.price(id, card.revision, this.page.generation);
   }
 
-  private readonly wasRead = new WeakSet<Hit[]>();
+  /** Reads what tells the versions of a matched card apart; null when it has nothing to read. */
+  private readerFor(id: string, captureId: number): (() => Promise<PrintingReading | null>) | null {
+    const { decision, hits, quality, quad } = this.instance(id)!;
+    if (!decision || !hits || decision.kind === 'back') return null;
+    const { recognizer } = this, { catalog } = this.options, source = { captureId, quad };
+    const codes = recognizer.readPrinting ? printingCodes(hits, catalog) : [];
+    if (codes.length) return () => recognizer.readPrinting!(source, codes);
+    const marks = quality?.cut || !recognizer.readMark ? [] : cardMarks(decision, catalog);
+    return marks.length ? () => readMarks(marks, (mark) => recognizer.readMark!(source, mark)) : null;
+  }
+
+  private async readOne({ id, revision, read }: ReadJob) {
+    const { generation, captureId } = this.page;
+    const card = this.instance(id);
+    if (!card?.decision || card.state !== 'verifying' || card.revision !== revision) return;
+    let reading: PrintingReading | null = null;
+    if (!this.readerLate) {
+      this.update(id, { step: 'read' });
+      this.emit();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), this.options.readTimeoutMs ?? 20000); });
+      // A reader that does not load leaves the version open.
+      const result = await Promise.race([read().catch(() => null), late]);
+      clearTimeout(timer);
+      if (this.page.generation !== generation || this.page.captureId !== captureId || this.instance(id)?.revision !== revision) return;
+      if (result === 'late') this.readerLate = true;
+      else reading = result;
+    }
+    this.finish(id, reading ? applyPrinting(card.decision, card.hits!, reading, this.options.catalog, this.options.preferredLanguage()) : card.decision);
+  }
 
   /** Prices resolve independently of recognition and are tagged with instance revision. */
   private async price(id: string, revision: number, generation: number) {
-    const card = this.instance(id);
-    if (!card || card.decision?.kind !== 'matched') return;
-    const decision = card.decision;
+    const found = this.instance(id)?.found;
+    if (found?.kind !== 'matched') return;
+    const current = () => {
+      const c = this.instance(id);
+      return c && c.revision === revision && this.page.generation === generation && c.found === found ? c : null;
+    };
     try {
-      const quotes = await this.options.prices.quotes(decision.plausible.map((c) => c.id));
-      const c = this.instance(id);
-      if (!c || c.revision !== revision || this.page.generation !== generation || c.decision !== decision) return;
-      this.update(id, { value: summarizeValue(decision, quotes, this.options.valueSettings), valueState: 'ready' });
+      const quotes = await this.options.prices.quotes(checklistIds(found, this.options.catalog));
+      const c = current();
+      if (!c) return;
+      this.update(id, { quotes, ...this.answered(found, c.answers, quotes), valueState: 'ready' });
     } catch {
-      const c = this.instance(id);
-      if (!c || c.revision !== revision || this.page.generation !== generation) return;
+      if (!current()) return;
       this.update(id, { valueState: 'failed' });
     }
+    if (!this.running) this.settleIfDone();
     this.emit();
+  }
+
+  private answered(found: MatchResult, answers: Answers, quotes: ReadonlyMap<string, Quote | null>): Pick<CardInstance, 'decision' | 'value'> {
+    const decision = applyAnswers(found, answers, quotes, this.options.catalog);
+    return { decision, value: summarizeValue(decision, quotes, this.options.valueSettings) };
   }
 
   /** Retry one card on the same crop. */
@@ -323,7 +378,7 @@ export class PageSession {
     const card = this.instance(id);
     if (!card || (card.state !== 'needs-attention' && card.state !== 'skipped' && card.state !== 'back') || this.page.captureId === null) return;
     card.crop?.close();
-    this.update(id, { state: 'queued', step: null, revision: card.revision + 1, queuedAt: this.now(), crop: null, reason: null, value: null, valueState: 'idle', userChoice: null, hits: null });
+    this.update(id, { state: 'queued', step: null, revision: card.revision + 1, queuedAt: this.now(), matchedAt: null, crop: null, reason: null, value: null, valueState: 'idle', userChoice: null, hits: null });
     this.queue.push(id);
     if (this.page.status === 'settled') this.page = { ...this.page, status: 'processing' };
     this.emit();
@@ -346,20 +401,20 @@ export class PageSession {
     const chosen = userChoiceMatch(this.options.catalog, identity, card.hits ?? [], this.options.preferredLanguage(), languageConfirmed, this.options.thresholds);
     const reading = card.decision?.kind === 'matched' ? lastingReading(card.decision.reading) : undefined;
     const decision = reading ? { ...chosen, reading } : chosen;
-    this.update(id, { state: 'confirmed', reason: null, decision, userChoice: { identity, at: this.now() }, valueState: 'loading', value: null });
+    this.update(id, { state: 'confirmed', reason: null, found: decision, answers: {}, quotes: null, decision, userChoice: { identity, at: this.now() }, valueState: 'loading', value: null });
     this.emit();
     void this.price(id, card.revision, this.page.generation);
   }
 
-  /** The user names the finish or edition of the shown version; that also confirms the version itself. */
-  chooseFinish(id: string, finish: string): void {
+  /** The user answers one question about the version, or says that it stays open (KEEP_OPEN). */
+  answer(id: string, key: FactKey, value: string): void {
     const card = this.instance(id);
-    if (!card || card.state !== 'confirmed' || card.decision?.kind !== 'matched') return;
-    const decision = { ...card.decision, finish };
-    const identity = card.userChoice?.identity ?? decision.preferred?.id ?? decision.top.identity;
-    this.update(id, { decision, userChoice: { identity, at: this.now() }, valueState: 'loading', value: null });
+    if (!card || card.state !== 'confirmed' || card.found?.kind !== 'matched') return;
+    const { found, quotes } = card, answers = { ...card.answers, [key]: value };
+    const next = quotes ? this.answered(found, answers, quotes) : { decision: applyAnswers(found, answers, null, this.options.catalog), value: null };
+    const identity = (next.decision as MatchResult).preferred?.id ?? found.top.identity;
+    this.update(id, { answers, ...next, userChoice: value === KEEP_OPEN && !card.userChoice ? null : { identity, at: this.now() } });
     this.emit();
-    void this.price(id, card.revision, this.page.generation);
   }
 
   /** The user says none of the candidates is right: not a recognized card, never counted as one. */
@@ -378,7 +433,7 @@ export class PageSession {
       const decision = decideMatch([card.decision.top, ...(card.decision.competitor ? [card.decision.competitor] : [])], this.options.catalog,
         { preferredLanguage: this.options.preferredLanguage(), languageFromSetting: true, thresholds: card.decision.thresholds });
       if (decision.kind !== 'matched') continue;
-      this.update(card.id, { decision, valueState: 'loading' });
+      this.update(card.id, { found: decision, answers: {}, quotes: null, decision, valueState: 'loading' });
       void this.price(card.id, card.revision, this.page.generation);
     }
     this.emit();
@@ -409,6 +464,7 @@ export class PageSession {
     if (this.page.captureId !== null) this.recognizer.release(this.page.captureId);
     for (const i of this.page.instances) i.crop?.close();
     this.queue = [];
+    this.toRead = [];
     this.page = this.emptyPage(this.page.generation + 1, pageNumber);
     this.emit();
   }
@@ -431,4 +487,28 @@ export function pageCounts(page: PageState) {
     /** Card backs: physical cards shown face down, not counted as cards to review or value. */
     backs: count('back'),
   };
+}
+
+const lists = new WeakMap<CardInstance, Checklist>();
+
+/** What is known about a matched card and what the user still has to decide; null while it has no match. */
+export function cardChecklist(card: CardInstance, catalog: Catalog): Checklist | null {
+  if (card.state !== 'confirmed' || card.found?.kind !== 'matched') return null;
+  let list = lists.get(card);
+  if (!list) lists.set(card, list = checklist(card.found, card.answers, card.quotes, catalog));
+  return list;
+}
+
+/**
+ * 'working': not finished. 'ask': the user decides something. 'kept': the user left it open.
+ * 'done': nothing to do. 'back': a card back.
+ */
+export type ReviewStatus = 'working' | 'ask' | 'kept' | 'done' | 'back';
+
+export function reviewStatus(card: CardInstance, catalog: Catalog): ReviewStatus {
+  if (card.state === 'needs-attention') return 'ask';
+  if (card.state === 'skipped') return 'kept';
+  if (card.state === 'back') return 'back';
+  const list = cardChecklist(card, catalog);
+  return !list ? 'working' : list.ask.length ? 'ask' : list.kept.length ? 'kept' : 'done';
 }

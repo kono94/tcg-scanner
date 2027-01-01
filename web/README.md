@@ -24,8 +24,8 @@ Manual catalog search still covers every game, selected games first.
 
 Yu-Gi-Oh! gallery rows are artworks (`kind: 'artwork'`): the printing (set code × rarity) is not
 visible to retrieval, so a match shows the artwork, lists every printing of the card as a plausible
-version (value range, `Check variant`) and offers a printing picker. Picking one prices exactly that
-printing. After the match, a small reader looks for the set code and edition on the card and settles
+version (value range) and asks for set code and rarity when they change the price. The answers price exactly that
+printing. As the last step of the scan, a small reader looks for the set code and edition on the card and settles
 the printing when it can (`src/recognition/printing.ts`, rules in `docs/OCR_IDENTITY.md`): from the held
 capture in single mode, from a stored full-detail strip (`SavedCrops.zone`) in batch mode. While it is
 open, the saved card offers **Take a close-up**, a photo of that one card with the phone's camera app;
@@ -88,16 +88,20 @@ Tapping the value of a binder, the whole collection or a page opens its value hi
 Confirmations and renaming use an in-app modal dialog (`src/ui/dialog.ts`, native
 `<dialog>`), not the browser's `confirm()`/`prompt()`.
 
-The UI says binder → page → card. In code and storage a binder is still a scan session
+After a scan, one card opens as that card and several as a page overview; what each line and question means is in
+`docs/SCANNER_UX.md` (Review of a scan).
+
+The UI says binder → page → card; a card scanned on its own is a card of the binder, not a page
+(`SavedPage.single`, `isSingle`), and takes no page number. In code and storage a binder is still a scan session
 and a page a capture/`SavedPage`. A new unnamed binder is called `Binder N`. Rename or
 continue any binder from its Collection heading. Collection has two views: **Binders**
-(binder → pages) and **All cards** (every saved card sorted by current value, with a
+(binder → pages and single cards) and **All cards** (every saved card sorted by current value, with a
 **Needs a check** filter). Sessions persist
 across reloads and days. Starting another session parks the previous one; it does
 not delete it, except an unnamed session that never saved a capture. On upgrade, the
-legacy session stays active only if it was used within its old three-hour window. Both scan workflows share the session's capture counter.
+legacy session stays active only if it was used within its old three-hour window. Both scan workflows share the session's page counter.
 
-Saved captures appear as **Page 1**, **Page 2**, etc. A retry revises the
+Saved pages appear as **Page 1**, **Page 2**, etc., single cards as **card N** in the order they were saved. A retry revises the
 current capture; repeated saves are idempotent. New sessions start at 1; finishing
 a batch, switching workflows, deleting a capture or reloading does not reset the
 counter. Existing saved groups migrate without changing their keys, numbering,

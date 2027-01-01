@@ -1,4 +1,4 @@
-// The main loop: scan -> check the cards that need the user (pick or skip) -> next scan.
+// The main loop: scan -> check the cards that need the user (pick or skip) -> next page.
 import { expect, test } from '@playwright/test';
 
 test('scan, check unknown cards, next scan', async ({ page }) => {
@@ -9,34 +9,37 @@ test('scan, check unknown cards, next scan', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Use camera/ })).toHaveCount(0, { timeout: 120000 });
   await page.waitForTimeout(800);
   await page.getByRole('button', { name: 'Scan now' }).click();
-  const check = page.getByRole('button', { name: /^Check \d+ cards?$/ });
-  await expect(check.or(page.getByRole('button', { name: 'Next scan' }))).toBeVisible({ timeout: 120000 });
+  // The page opens by itself when everything is read.
+  const review = page.locator('.review'), viewer = page.locator('.viewer');
+  await expect(review).toBeVisible({ timeout: 120000 });
   if (shots) await page.screenshot({ path: `${shots}/c1-settled.png` });
-  let steps = 0;
+  const check = review.getByRole('button', { name: /^Check \d+ cards?$/ });
   if (await check.count()) {
     const total = Number((await check.textContent())!.match(/\d+/)![0]);
     await check.click();
-    for (; steps < total + 2 && (await page.locator('.viewer').count()); steps++) {
-      await expect(page.locator('.vtop .t')).toContainText('CHECK');
-      if (steps === 0 && shots) await page.waitForTimeout(400), await page.screenshot({ path: `${shots}/c2-check.png` });
-      // Rotate: pick the first candidate, "none of these", skip.
-      if (steps % 3 === 0 && (await page.locator('.cand').count())) {
+    for (let step = 0; step < total; step++) {
+      await expect(viewer).toBeVisible();
+      if (step === 0 && shots) await page.waitForTimeout(400), await page.screenshot({ path: `${shots}/c2-check.png` });
+      // Rotate: pick the first candidate, "none of these", leave it open.
+      if (step % 3 === 0 && (await page.locator('.cand').count())) {
         await page.locator('.cand').first().click();
         await page.getByRole('button', { name: 'This is it' }).click();
-      } else if (steps % 3 === 1 && (await page.getByRole('button', { name: 'None of these' }).count())) {
+      } else if (step % 3 === 1 && (await page.getByRole('button', { name: 'None of these' }).count())) {
         await page.getByRole('button', { name: 'None of these' }).click();
-      } else {
-        const skip = page.getByRole('button', { name: 'Decide later', exact: true });
-        if (await skip.count()) await skip.click();
-        else await page.getByRole('button', { name: /Correct · (next|done)/ }).click();
       }
+      // A question, or a card without a match, can always stay open.
+      const open = viewer.getByRole('button', { name: /^(Not sure, keep it open|Keep it open)$/ });
+      while (await open.count()) await open.click();
+      const next = viewer.getByRole('button', { name: /^Next: card/ });
+      if (step < total - 1) await next.click();
     }
-    await expect(page.locator('.viewer')).toHaveCount(0);
-    console.log('checked', steps, 'of', total);
+    await viewer.getByRole('button', { name: 'Back to the page', exact: true }).click();
+    await expect(viewer).toHaveCount(0);
+    console.log('checked', total);
   }
   if (shots) await page.screenshot({ path: `${shots}/c3-done.png` });
-  await page.getByRole('button', { name: 'Next scan' }).click();
-  await expect(page.locator('.chip')).toContainText('Page 2', { timeout: 60000 });
+  await page.getByRole('button', { name: 'Scan next page' }).click();
+  await expect(page.locator('.chip')).toContainText(/\d+ cards/, { timeout: 60000 });
   await expect(page.getByRole('button', { name: 'Scan now' })).toBeVisible();
   // The saved page shows up in the Collection tab.
   await page.locator('.homebtn').click();

@@ -58,8 +58,8 @@ flowchart TD
   end
   versions --> price["Price of every possible version: Cardmarket, else TCGplayer ≈, else YGOPRODeck ≈ (Yu-Gi-Oh!), else unknown"]
   price --> two[Likely price and highest possible price]
-  two --> more{"Another version ≥ 20 and ≥ 3 × the likely price?"}
-  more -->|yes| check["User: choose the version, or close-up (Yu-Gi-Oh!)"]
+  two --> more{"Does an open line change the price by 5 or more?"}
+  more -->|yes| check["User: answer the questions, keep it open, or close-up of a saved card (Yu-Gi-Oh!)"]
   more -->|no| done[Price shown and saved]
   check --> done
   classDef user fill:#fde6d8,stroke:#b9480f,color:#171614
@@ -77,7 +77,13 @@ Every match has two values (`summarizeValue` in `web/src/recognition/value.ts`):
 - **Potential:** the most expensive version not ruled out, shown as "Up to €80 if 1st Edition".
 
 The opposite is shown too: a valuable price that assumes a finish says "Only €12 if Reverse holo" while a far
-cheaper one is still open (`drop`, same limits as the check cue).
+cheaper one is still open (`drop`, same limit as the check cue).
+
+**What is asked:** after a scan the open facts (set code, language, rarity, edition or version) are lines of the card.
+One is asked only if its answer can change the price by at least 5 (€ or $, `askGap` in `web/src/recognition/value.ts`),
+given the answers so far. Below that the cheaper version is assumed and says so; the user can change it. The same limit
+decides which saved cards "need a check". It is a product choice, not measured. A set or rarity
+without a known price may be cheap, so a valuable one beside it is still asked.
 
 A version is ruled out only by the user's choice or by a reliable reading. Something unreadable stays possible,
 so a valuable version is never dropped silently. The review shows the cards with the highest potential first.
@@ -149,8 +155,7 @@ late responses cannot reprice another card or an obsolete candidate set.
 
 Show **Check variant** when a supported compatible alternative could materially
 change the value and language, edition, stamp or finish remains unresolved.
-Provide configurable valuable-card and material-range-spread thresholds; defaults
-need evaluation. Use all plausible candidates, not just the preferred-language
+The limit is `askGap` (above); its default needs evaluation. Use all plausible candidates, not just the preferred-language
 estimate. A weak unrelated expensive search hit must not trigger the cue.
 Unknown quotes produce **Variant unpriced**, not a fabricated high-value claim.
 
@@ -208,12 +213,10 @@ price); the card's printings (set code × rarity) are catalog-only entries in th
 
 - A match shows the artwork and lists every printing as a plausible version; `printing` stays
   unresolved. The preferred estimate is empty (the artwork has no price), so the value is the
-  plausible-versions range. `Check variant` fires for a printing worth at least the valuable amount
-  (default 20) and at least the spread ratio (default 3×) above the cheapest priced printing; when
-  only one printing is priced, a valuable one is enough. Cards whose printings are all expensive,
-  or all cheap, get no cue.
-- The printing picker (set code · rarity · set) confirms one printing; that printing is then the
-  exact version and is priced alone.
+  plausible-versions range. The user is asked when a printing is worth at least the question limit
+  (5) more than the cheapest priced one. Cards whose printings cost about the same get no question.
+- Answering set code and rarity (or the printing picker of a saved card) confirms one printing; that
+  printing is then the exact version and is priced alone.
 - YGOPRODeck does not map alternate artworks to set codes, so a card's printings belong to all of
   its artworks. Zero or missing set prices are unknown.
 - The game picker limits search to the selected games' rows, so cards of an unselected game never

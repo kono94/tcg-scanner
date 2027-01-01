@@ -8,7 +8,8 @@ test('review opens quickly after a scan (CPU throttled 6x)', async ({ page }) =>
   await expect(page.getByRole('button', { name: /Use camera/ })).toHaveCount(0, { timeout: 120000 });
   await page.waitForTimeout(800);
   await page.getByRole('button', { name: 'Scan now' }).click();
-  await expect(page.locator('.title')).toHaveText(/Review page/, { timeout: 120000 });
+  await expect(page.locator('.review')).toBeVisible({ timeout: 120000 });
+  await page.getByRole('button', { name: 'Close, back to the photo' }).click();
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 });
   await page.waitForTimeout(1500);

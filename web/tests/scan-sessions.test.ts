@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { activeScanSession, currentSession, deleteScanSession, finishScanSession, loadPages, loadScanSessions, nextCaptureNumber, renameScanSession, resumeScanSession, savePage, startScanSession, writePage, type SavedPage } from '../src/collection/store';
+import { activeScanSession, cardNumber, currentSession, deleteScanSession, finishScanSession, isSingle, loadPages, loadScanSessions, nextCaptureNumber, renameScanSession, resumeScanSession, savePage, startScanSession, writePage, type SavedPage } from '../src/collection/store';
 import { deletePageCrops } from '../src/collection/crops';
 import { Catalog } from '../src/recognition/catalog';
 import type { PageState } from '../src/session/page';
@@ -68,6 +68,19 @@ describe('persistent scan sessions', () => {
     expect(nextCaptureNumber()).toBe(1);
     resumeScanSession(red.id);
     expect(nextCaptureNumber()).toBe(3);
+  });
+
+  it('a card scanned on its own takes no page number and counts as a card', () => {
+    const red = startScanSession('Red Binder'), card = { number: 1 } as SavedPage['cards'][number];
+    const at = (key: string, minute: number, n: number): SavedPage => ({ ...saved(key, red.id, nextCaptureNumber()), savedAt: `2026-10-17T16:0${minute}:00Z`, cards: Array(n).fill(card), single: n === 1 });
+    for (const [key, n] of [['a', 1], ['b', 9], ['c', 1]] as const) writePage(at(key, loadPages().length, n));
+    const pages = loadPages(), get = (key: string) => pages.find((p) => p.key === key)!;
+    expect(get('b').pageNumber).toBe(1);
+    expect(nextCaptureNumber()).toBe(2);
+    expect(['a', 'b', 'c'].map((k) => cardNumber(pages, get(k)))).toEqual([1, 2, 11]);
+    // Saved before scans carried the mark: one card is a card, a batch page stays a page.
+    expect(isSingle({ ...get('a'), single: undefined })).toBe(true);
+    expect(isSingle({ ...get('a'), single: undefined, batchId: 'b' })).toBe(false);
   });
 
   it('migrates old session groups without changing saved keys, duplicate numbering, or quantities', () => {

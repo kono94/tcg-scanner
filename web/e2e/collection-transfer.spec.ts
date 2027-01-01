@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 const thumb = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
 const seeded = {
   sessions: { activeId: null, sessions: [{ id: 's-e2e', name: 'Export Binder', startedAt: '2026-10-19T10:00:00Z', nextCapture: 2, named: true }] },
-  pages: [{ key: 'page-e2e-1', sessionId: 's-e2e', pageNumber: 1, revision: 1, savedAt: '2026-10-19T10:00:00Z', partial: false, cards: [
+  pages: [{ key: 'page-e2e-1', sessionId: 's-e2e', pageNumber: 1, revision: 1, savedAt: '2026-10-19T10:00:00Z', partial: false, single: false, cards: [
     { number: 1, identity: null, name: null, cardId: null, state: 'needs-attention', reason: 'match-unclear', languageAssumed: false, checkedByUser: false, value: null, thumb, hasCrop: true },
     { number: 2, identity: null, name: null, cardId: null, state: 'queued', languageAssumed: false, checkedByUser: false, value: null, thumb, hasCrop: true, queued: 1 },
   ] }],
@@ -43,7 +43,7 @@ test('export a binder, clear the browser, import it again', async ({ page }) => 
   await page.evaluate(() => { localStorage.removeItem('tcg-scanner-sessions-v2'); localStorage.removeItem('tcg-scanner-collection-v1'); });
   await page.reload();
   await page.locator('.hbtn', { hasText: 'Collection' }).click();
-  await expect(page.getByText('Scanned pages appear here')).toBeVisible();
+  await expect(page.getByText('Scanned cards and pages appear here')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Export the collection as a file' })).toHaveCount(0);
   if (shots) await page.screenshot({ path: `${shots}/t2-empty.png` });
   const chooser = page.waitForEvent('filechooser');

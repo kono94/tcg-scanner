@@ -27,6 +27,8 @@ export interface PrintingReading {
   /** As printed, e.g. STON-DE014. */
   code: string | null;
   language: string | null;
+  /** Height of the middle of the code's line on the card it was read from, 0..1; absent without a code. */
+  line?: number;
   /** Collector number of a Pokémon card whose picture exists in several sets, e.g. 4/102; absent or null while open. */
   number?: string | null;
   edition: Edition | null;
@@ -40,6 +42,9 @@ export interface PrintingReading {
 export interface Strip { data: Float32Array; steps: number; classes: number }
 /** Reads the given rows of the code (right) or edition (left) column. */
 export type ReadStrips = (column: 'code' | 'edition', rows: number[]) => Promise<Strip[]>;
+
+/** Where the middle of a zone row lies on the card, 0..1. */
+export const rowLine = (row: number) => (ZONE.y + row * ROW_STEP + ROW_HEIGHT / 2) / CARD.height;
 
 /** Rows of one column of the zone as model input. */
 export function stripTensor(zone: RGBImage, column: 'code' | 'edition', rows: readonly number[]): Float32Array {

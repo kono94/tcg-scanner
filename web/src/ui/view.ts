@@ -10,16 +10,18 @@ import { Catalog, gameName, isArtwork, languageName, versionsOf, type CatalogCar
 import type { Hit } from '../recognition/gallery';
 import { candidates, displayCard, dominantGame, type Candidate, type MatchResult } from '../recognition/policy';
 import type { Holding, PriceSeries, ValueSeries } from '../prices/history';
-import { doubtText, evidenceFor, finishName, finishRead, formatMoney, formatQuote, formatRange, type ValueSummary, type VersionPrice } from '../recognition/value';
+import { doubtText, finishName, finishRead, formatMoney, formatQuote, type VersionPrice } from '../recognition/value';
+import { KEEP_OPEN, type Checklist, type Fact, type FactKey, type Spot } from '../recognition/checklist';
 import { priceHistoryBlock, trendText, valueHistoryBlock } from './price-chart';
-import { pageCounts, type AttentionReason, type CardInstance, type PageState } from '../session/page';
+import { cardChecklist, reviewStatus, type AttentionReason, type CardInstance, type PageState, type ReviewStatus, type Step } from '../session/page';
 import type { Quad } from '../vision/image';
 import { bracketPath, centroid, mapQuad, PREVIEW_ZOOM, quadMatrix3d, rectQuad, zoomedFit, type ContainFit } from './geometry';
 import type { Geometry, Presenter } from './presenter';
 import type { Settings } from './settings';
-import { holdings, languageMatters, needsUserFirst, potentialAmount, pricedId, savedFinish, savedNeedsUser, savedValue, scanAmountIn, totals, type SavedCard, type SavedPage, type ScanSession, type Totals } from '../collection/store';
+import { cardNumber, holdings, isSingle, needsUserFirst, potentialAmount, pricedId, savedFinish, savedNeedsUser, savedValue, scanAmountIn, totals, type SavedCard, type SavedPage, type ScanSession, type Totals } from '../collection/store';
 import type { BatchStatus } from '../batch/session';
 import { confirmDialog, promptDialog } from './dialog';
+import { ZoomView, type ZoomMark } from './zoom';
 import type { InstallHint } from './install';
 
 export interface AppSnapshot {
@@ -40,13 +42,16 @@ export interface AppSnapshot {
   hiddenStop: boolean;
   /** Card open in the viewer (also highlighted in the photo and strip). */
   selected: string | null;
-  /** Position in the guided check, when it is running. */
-  checking: { index: number; total: number } | null;
-  viewerMode: ViewerMode;
+  /** The cards that needed the user when the check started, in page order; null outside of it. */
+  check: readonly string[] | null;
+  /** The open card's picture fills the screen. */
+  zoomed: boolean;
   /** Candidate artwork family shown side by side in compare mode. */
   compare: string | null;
   /** Large display crop for the open card, when loaded. */
   bigCrop: ImageBitmap | null;
+  /** The open card in the full detail of the capture, when loaded. */
+  detail: ImageBitmap | null;
   expanded: boolean;
   overlay: 'none' | 'review' | 'settings' | 'collection' | 'start' | 'batch';
   /** Batch workflow status (null in single-page mode). */
@@ -80,8 +85,6 @@ export interface AppSnapshot {
   standalone: boolean;
   now: number;
 }
-
-export type ViewerMode = 'card' | 'photo';
 
 export interface CollectionState {
   pages: SavedPage[];
@@ -121,12 +124,12 @@ export interface Handlers {
   /** What a page, a binder or the collection was worth over time. */
   valueHistory(cards: readonly Holding[]): Promise<ValueSeries | null>;
   select(id: string | null): void;
-  viewerMode(mode: ViewerMode): void;
+  zoom(on: boolean): void;
   compare(family: string | null): void;
   step(delta: number): void;
-  choose(id: string, identity: string, languageConfirmed: boolean, advance: boolean): void;
-  /** Finish or edition of the shown version. */
-  chooseFinish(id: string, finish: string): void;
+  choose(id: string, identity: string, languageConfirmed: boolean): void;
+  /** One question about the version of a matched card; KEEP_OPEN leaves it open. */
+  answer(id: string, key: FactKey, value: string): void;
   chooseNone(id: string): void;
   expand(on: boolean): void;
   retry(id: string): void;
@@ -273,7 +276,24 @@ function priceBasisText(r: PrintingReading | undefined, finishes: readonly strin
 
 const GAME_ORDER = ['pokemon', 'onepiece', 'yugioh'];
 
+/** Status marks: shape and colour both tell them apart. */
+function mark(kind: 'ok' | 'assumed' | 'ask' | 'none', size = 22): string {
+  const shape = {
+    ok: '<circle cx="12" cy="12" r="11" fill="var(--ok)"/><path d="M6.8 12.4l3.5 3.5 7-7.6" fill="none" stroke="var(--bg)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>',
+    assumed: '<path d="M12 1.8 22.2 12 12 22.2 1.8 12z" fill="none" stroke="var(--cue)" stroke-width="2.2" stroke-linejoin="round"/><path d="M8 12h8" stroke="var(--cue)" stroke-width="2.2" stroke-linecap="round"/>',
+    ask: '<path d="M12 1.6l11 20H1z" fill="var(--att)"/><path d="M12 8.6v6" stroke="var(--bg)" stroke-width="2.5" stroke-linecap="round"/><circle cx="12" cy="18.2" r="1.5" fill="var(--bg)"/>',
+    none: '<circle cx="12" cy="12" r="10" fill="none" stroke="var(--muted)" stroke-width="2"/><path d="M8 12h8" stroke="var(--muted)" stroke-width="2" stroke-linecap="round"/>',
+  }[kind];
+  return `<svg class="mark" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${shape}</svg>`;
+}
+
+const stroke = (path: string, size = 22) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
 const ICONS = {
+  x: stroke('M6 6l12 12M18 6 6 18'),
+  plus: stroke('M12 5v14M5 12h14'),
+  minus: stroke('M5 12h14'),
+  magnifier: stroke('M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5l5 5M10.5 7.8v5.4M7.8 10.5h5.4', 19),
   gear: icon('<path d="M3 5h12M3 13h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="7" cy="5" r="1.9" fill="var(--bg)" stroke="currentColor" stroke-width="1.5"/><circle cx="11.5" cy="13" r="1.9" fill="var(--bg)" stroke="currentColor" stroke-width="1.5"/>'),
   sun: icon('<circle cx="9" cy="9" r="3.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9 1.8v1.8M9 14.4v1.8M1.8 9h1.8M14.4 9h1.8M3.9 3.9l1.3 1.3M12.8 12.8l1.3 1.3M3.9 14.1l1.3-1.3M12.8 5.2l1.3-1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>'),
   moon: icon('<path d="M14.5 11.2A6 6 0 0 1 6.8 3.5a6 6 0 1 0 7.7 7.7z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>'),
@@ -287,8 +307,6 @@ const ICONS = {
   rescan: icon('<path d="M3.5 9a5.5 5.5 0 1 0 1.7-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M3.5 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'),
   expand: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   shrink: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  prev: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  next: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   close: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2 2 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
   back: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M8 2 4 6l4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   cue: '<svg class="cue-i" width="12" height="12" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 1 9 5 5 9 1 5z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
@@ -362,15 +380,13 @@ function cropCanvas(bitmap: ImageBitmap | null, w: number, h: number, cls = ''):
   return c;
 }
 
-/** Cards the review walk-through visits: unresolved, or a matched card flagged to check. */
-export function needsReview(card: CardInstance): boolean {
-  if (card.userChoice) return false;
-  return card.state === 'needs-attention' || (card.state === 'confirmed' && !!card.value?.cue && card.value.cue.kind === 'check-variant');
-}
-
-export function isCue(card: CardInstance): boolean {
-  // A fully unpriced card is "Value unknown", not a variant to double-check.
-  return card.state === 'confirmed' && (!!card.value?.cue || (!!card.value?.rangeIncomplete && card.value.priced > 0));
+/** A part of a picture as its own canvas, in the picture's full detail. */
+function spotCanvas(image: ImageBitmap, spot: Spot, cls = ''): HTMLCanvasElement {
+  const c = el('canvas', cls), { width, height } = image;
+  c.width = Math.round(spot.width * width);
+  c.height = Math.round(spot.height * height);
+  c.getContext('2d')!.drawImage(image, spot.x * width, spot.y * height, c.width, c.height, 0, 0, c.width, c.height);
+  return c;
 }
 
 /** Short status of a saved card (Collection and batch review). */
@@ -383,20 +399,17 @@ export function savedLabel(c: SavedCard): string {
   return c.name ?? 'Unresolved';
 }
 
-export function stateLabel(card: CardInstance): string {
+function stateLabel(card: CardInstance, catalog: Catalog): string {
+  const status = reviewStatus(card, catalog);
+  if (card.state === 'confirmed' && (status === 'ask' || status === 'kept')) return status === 'ask' ? 'Needs you' : 'Kept open';
   switch (card.state) {
     case 'queued': return 'Waiting to check';
     case 'recognizing': return 'Checking card';
-    case 'verifying': return 'Confirming match';
+    case 'verifying': return card.step === 'read' ? 'Reading the card' : 'Confirming match';
     case 'skipped': return 'Decided later';
     case 'back': return 'Card back · not counted';
     case 'needs-attention': return 'Needs attention · ' + REASON[card.reason ?? 'error'];
-    case 'confirmed': {
-      const m = card.decision as MatchResult;
-      const parts = ['Matched'];
-      if (m.languageAssumed) parts.push(`${languageName(m.preferredLanguage)} assumed`);
-      return parts.join(' · ');
-    }
+    case 'confirmed': return 'Ready';
   }
 }
 
@@ -434,6 +447,10 @@ export class View {
   private readonly primaryBtn = el('button', 'primary');
   private readonly flights = el('div');
   private readonly layer = el('div');
+  /** Everything of the scanner screen itself. */
+  private readonly scanner: HTMLElement[];
+  private readonly zoomLayer = el('div');
+  private zoom: { key: string; view: ZoomView; image: ImageBitmap | null } | null = null;
   private readonly announce = el('div', 'sr');
   private readonly batchBar = el('div', 'batchbar');
   private readonly duplicateBar = el('div', 'duplicatebar');
@@ -494,7 +511,8 @@ export class View {
       this.tabEls.set(name, b);
       this.tabbar.append(b);
     }
-    root.append(nav, top, this.cam, this.strip, this.batchBar, this.duplicateBar, bot, this.tabbar, this.flights, this.layer, this.announce);
+    this.scanner = [nav, top, this.cam, this.strip, this.batchBar, this.duplicateBar, bot, this.tabbar];
+    root.append(nav, top, this.cam, this.strip, this.batchBar, this.duplicateBar, bot, this.tabbar, this.flights, this.layer, this.zoomLayer, this.announce);
     this.settingsBtn.onclick = () => this.handlers.settings();
     this.rescanBtn.onclick = () => this.handlers.rescan();
     this.themeBtn.onclick = () => this.handlers.theme();
@@ -605,16 +623,17 @@ export class View {
     const size = s.batchFrame ?? page.captureSize;
     this.fit = captured && size ? zoomedFit(size.width, size.height, this.cam.clientWidth, this.cam.clientHeight, zoom) : null;
     this.renderTop(s, catalog);
-    this.renderCamera(s, captured);
+    this.renderCamera(s, captured, catalog);
     const geo = this.geometry(page);
     presenter.update(page.instances.map((i) => ({
-      id: i.id, working: i.state === 'recognizing' || i.state === 'verifying', startedAt: i.startedAt,
-      settledAt: i.settledAt, hasCrop: i.crop !== null,
+      // The crop goes to its slot once matched; reading it is shown there and in the title.
+      id: i.id, working: i.step !== null && i.step !== 'read', startedAt: i.startedAt,
+      settledAt: i.matchedAt ?? i.settledAt, hasCrop: i.crop !== null,
     })), s.now, geo);
     this.renderLoupe(s, catalog, presenter);
-    this.renderStrip(s, presenter);
+    this.renderStrip(s, catalog, presenter);
     this.renderFlights(s, presenter, geo);
-    this.renderButtons(s, captured);
+    this.renderButtons(s, captured, catalog);
     this.renderBatch(s);
     this.renderTabs(s);
     this.renderLayer(s, catalog);
@@ -695,21 +714,27 @@ export class View {
     bar.querySelector('span')!.style.width = `${Math.round(100 * Math.max(0, Math.min(1, fill ?? 0)))}%`;
   }
 
-  private counts(page: PageState): string {
-    const c = pageCounts(page);
-    const parts: string[] = [];
-    if (c.ready) parts.push(`${c.ready} ready`);
-    if (c.checking) parts.push(`${c.checking} checking`);
-    if (c.attention) parts.push(`${c.attention} need${c.attention === 1 ? 's' : ''} attention`);
-    if (c.skipped) parts.push(`${c.skipped} skipped`);
-    if (c.backs) parts.push(`${c.backs} back${c.backs === 1 ? '' : 's'}`);
-    return parts.join(' · ');
+  private counts(page: PageState, catalog: Catalog): string {
+    const n: Record<ReviewStatus, number> = { done: 0, working: 0, ask: 0, kept: 0, back: 0 };
+    for (const i of page.instances) n[reviewStatus(i, catalog)]++;
+    return [n.done && `${n.done} ready`, n.working && `${n.working} checking`, n.ask && `${n.ask} need${n.ask === 1 ? 's' : ''} you`,
+      n.kept && `${n.kept} kept open`, n.back && plural(n.back, 'back')].filter(Boolean).join(' · ');
+  }
+
+  /** Cards already in the binder being scanned into. */
+  private binderCards(s: AppSnapshot): number {
+    return s.collection.pages.filter((p) => p.sessionId === s.scanSession?.id).reduce((n, p) => n + p.cards.length, 0);
+  }
+
+  /** What a capture is called: a photo of one card is a card of the binder, a photo of several is a page. */
+  private captureName(s: AppSnapshot): string {
+    return s.page.instances.length === 1 ? `Card ${this.binderCards(s) + 1}` : `Page ${s.page.pageNumber}`;
   }
 
   private renderTop(s: AppSnapshot, catalog: Catalog) {
     const page = s.page;
     let title = '', sub = '';
-    const counts = this.counts(page);
+    const counts = this.counts(page, catalog);
     if (s.runtime.stage === 'failed') { title = 'Models failed to load'; sub = s.runtime.detail; }
     // Batch: the saved capture stays up with its outlines until the live preview is back.
     else if (s.batch && s.batchSaved && s.batchFrame) { title = s.batchSaved.title; sub = s.batchSaved.sub; }
@@ -728,21 +753,20 @@ export class View {
       else { title = `Ready for page ${s.captureNumber}`; sub = 'Fit the page in view, then press Start'; }
     } else if (s.cyclePhase === 'live' || page.status === 'empty') {
       if (s.runtime.stage !== 'ready') { title = 'Loading models'; sub = s.runtime.detail; }
-      else if (s.settings.mode === 'manual') { title = 'Fit the page in view'; sub = 'Tap Scan now when ready'; }
+      else if (s.settings.mode === 'manual') { title = 'Point at a card or page'; sub = 'Tap Scan now when ready'; }
       else if (s.countdownMs === 0 && !s.stability.sharp) { title = 'Hold steady'; sub = 'Waiting for a sharp image'; }
       else if (s.countdownMs !== null) { title = 'Hold steady'; sub = `Scan in ${(s.countdownMs / 1000).toFixed(1)} s`; }
-      else { title = 'Fit the page in view'; sub = 'Scans automatically when the image is still'; }
+      else { title = 'Point at a card or page'; sub = 'Scans automatically when the image is still'; }
     } else if (page.status === 'detecting') { title = 'Finding cards'; sub = 'Looking for cards in the captured image'; }
     else if (page.status === 'processing') {
-      const active = page.instances.find((i) => i.state === 'recognizing' || i.state === 'verifying');
-      title = active ? `Checking ${active.number} of ${page.instances.length}` : 'Checking cards';
+      const active = page.instances.find((i) => i.step !== null);
+      title = active ? `${active.step === 'read' ? 'Reading card' : 'Checking'} ${active.number} of ${page.instances.length}` : 'Checking cards';
       sub = counts;
     } else if (page.status === 'failed') { title = 'Detection failed'; sub = page.error ?? ''; }
-    else if (page.instances.length === 0) { title = 'No cards found'; sub = 'Adjust the page and scan again.'; }
+    else if (page.instances.length === 0) { title = 'No cards found'; sub = 'Move so that the card is fully in view and scan again.'; }
     else {
-      title = 'Review page';
-      const toCheck = page.instances.filter(isCue).length;
-      sub = counts + (toCheck ? ` · ${toCheck} to double-check` : '') + (page.overLimit ? ` · ${page.overLimit} more not processed (limit)` : '');
+      title = page.instances.length === 1 ? this.captureName(s) : 'Review page';
+      sub = counts + (page.overLimit ? ` · ${page.overLimit} more not processed (limit)` : '');
       if (s.cyclePhase === 'review' && s.countdownMs !== null) sub += ` · Next scan in ${(s.countdownMs / 1000).toFixed(1)} s`;
     }
     setText(this.title, title);
@@ -750,10 +774,9 @@ export class View {
     // Announce meaningful state changes only.
     const announce = page.status === 'settled' ? `${title}. ${sub}` : page.status === 'detecting' ? 'Capturing' : '';
     if (announce && announce !== this.lastAnnounce) { this.announce.textContent = announce; this.lastAnnounce = announce; }
-    void catalog;
   }
 
-  private renderCamera(s: AppSnapshot, captured: boolean) {
+  private renderCamera(s: AppSnapshot, captured: boolean, catalog: Catalog) {
     const page = s.page;
     const expanded = captured && s.expanded;
     // Full screen: rotate the whole photo panel (overlays included) when the photo's
@@ -785,7 +808,8 @@ export class View {
     this.expandBtn.style.display = captured ? '' : 'none';
     setHtml(this.expandBtn, expanded ? ICONS.shrink : ICONS.expand);
     this.expandBtn.setAttribute('aria-label', expanded ? 'Shrink captured image' : 'Show captured image full screen');
-    const chipText = `${s.scanSession?.name ?? 'Scan'} · Page ${s.batchFrame?.number ?? s.captureNumber} · ` + (!s.camera ? 'No camera' : captured ? 'Captured' : s.camera.mock ? 'Test video' : 'Live');
+    const where = s.batch ? `Page ${s.batchFrame?.number ?? s.captureNumber}` : page.instances.length ? this.captureName(s) : plural(this.binderCards(s), 'card');
+    const chipText = `${s.scanSession?.name ?? 'Scan'} · ${where} · ` + (!s.camera ? 'No camera' : captured ? 'Captured' : s.camera.mock ? 'Test video' : 'Live');
     setHtml(this.chip, `<span class="${captured ? 'still-mark' : 'live'}"></span><span class="t"></span>`);
     setText(this.chip.querySelector('.t')!, chipText + (captured && s.camera?.mock ? ' · test video' : ''));
     if (s.sweepAt !== this.lastSweep) {
@@ -796,7 +820,7 @@ export class View {
     // Overlays live only on the captured image; rebuild them only when what they show changed.
     const camW = this.cam.clientWidth, camH = this.cam.clientHeight;
     const overlayKey = !captured || !this.fit ? '' : s.batchFrame ? `batch|${s.batchFrame.number}|${s.batchQuads?.length}|${camW}x${camH}|${s.batchSaved?.title}`
-      : `${page.revision}|${camW}x${camH}|${s.selected}|` + page.instances.map((c) => `${c.state}${isCue(c) ? 'c' : ''}`).join(',');
+      : `${page.revision}|${camW}x${camH}|${s.selected}|` + page.instances.map((c) => `${c.state}${c.step ? 'r' : ''}${reviewStatus(c, catalog)}`).join(',');
     if (overlayKey === this.overlayKey) return;
     this.overlayKey = overlayKey;
     this.svg.textContent = '';
@@ -817,8 +841,9 @@ export class View {
     for (const card of s.batchFrame ? [] : page.instances) {
       const q = mapQuad(card.quad, this.fit);
       const g = document.createElementNS(SVG, 'g');
-      g.setAttribute('class', `st-${card.state}${isCue(card) ? ' cue' : ''}${s.selected === card.id ? ' sel' : ''}`);
-      if (needsReview(card)) {
+      const status = reviewStatus(card, catalog), open = card.state === 'confirmed' && status !== 'done';
+      g.setAttribute('class', `st-${open ? 'needs-attention' : card.state}${card.state === 'verifying' && !card.step ? ' wait' : ''}${s.selected === card.id ? ' sel' : ''}`);
+      if (status === 'ask') {
         const fill = document.createElementNS(SVG, 'polygon');
         fill.setAttribute('class', 'need');
         fill.setAttribute('points', q.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' '));
@@ -833,9 +858,8 @@ export class View {
       badge.setAttribute('class', 'badge');
       badge.setAttribute('transform', `translate(${cx.toFixed(1)},${cy.toFixed(1)})`);
       const mark = document.createElementNS(SVG, 'path');
-      if (card.state === 'confirmed' && !isCue(card)) mark.setAttribute('d', 'M-4.5 0.4 -1.5 3.4 4.5 -3.4');
-      else if (card.state === 'confirmed') mark.setAttribute('d', 'M0 -5 5 0 0 5 -5 0z');
-      else if (card.state === 'needs-attention') mark.setAttribute('d', 'M0 -5 5.2 4H-5.2z M0 -1.5v2.6');
+      if (status === 'done') mark.setAttribute('d', 'M-4.5 0.4 -1.5 3.4 4.5 -3.4');
+      else if (open || card.state === 'needs-attention') mark.setAttribute('d', 'M0 -5 5.2 4H-5.2z M0 -1.5v2.6');
       const t = document.createElementNS(SVG, 'text');
       t.setAttribute('text-anchor', 'middle');
       t.setAttribute('dy', '3.5');
@@ -861,7 +885,7 @@ export class View {
       const w = Math.max(44, Math.max(...xs) - Math.min(...xs)), h = Math.max(44, Math.max(...ys) - Math.min(...ys));
       const hit = el('button', 'hit');
       hit.style.cssText = `left:${cx - w / 2}px;top:${cy - h / 2}px;width:${w}px;height:${h}px;border-radius:4px`;
-      hit.setAttribute('aria-label', `Card ${card.number}, ${stateLabel(card)}`);
+      hit.setAttribute('aria-label', `Card ${card.number}, ${stateLabel(card, catalog)}`);
       hit.onclick = () => this.handlers.select(card.id);
       this.hits.append(hit);
     }
@@ -910,7 +934,7 @@ export class View {
     const working = !!focus && (focus.state === 'recognizing' || focus.state === 'verifying');
     this.loupe.classList.toggle('show', working && !s.expanded);
     if (!focus || !working) return;
-    const steps = ['rectify', 'embed', 'search', 'verify'] as const;
+    const steps: readonly Step[] = ['rectify', 'embed', 'search', 'verify'];
     const k = steps.indexOf(focus.step ?? 'rectify');
     const key = `focus|${focus.id}|${focus.revision}|${focus.step}|${presenter.focusLanded}`;
     if (key === this.loupeKey) return;
@@ -934,20 +958,20 @@ export class View {
   }
 
   /** Progress bar: one bucket per detected card; crops fly in, state shows by colour and outline. */
-  private renderStrip(s: AppSnapshot, presenter: Presenter) {
+  private renderStrip(s: AppSnapshot, catalog: Catalog, presenter: Presenter) {
     const list = s.page.instances;
-    const key = list.map((i) => `${i.id}:${i.state}:${needsReview(i)}:${presenter.landed.has(i.id)}:${s.selected === i.id}:${presenter.focus === i.id}`).join('|');
+    const key = list.map((i) => `${i.id}:${i.state}:${i.step !== null}:${reviewStatus(i, catalog)}:${presenter.landed.has(i.id)}:${s.selected === i.id}:${presenter.focus === i.id}`).join('|');
     if (key === this.stripKey) return;
     this.stripKey = key;
     this.strip.textContent = '';
     this.slotEls.clear();
     for (const card of list) {
       const filled = presenter.landed.has(card.id) && card.crop !== null;
-      const working = card.state === 'recognizing' || card.state === 'verifying';
+      const working = card.step !== null;
       const cls = ['slot', filled ? 'filled' : '', working ? 'work' : '', `st-${card.state}`,
-        needsReview(card) ? 'need' : '', s.selected === card.id ? 'on' : ''].filter(Boolean).join(' ');
+        reviewStatus(card, catalog) === 'ask' ? 'need' : '', s.selected === card.id ? 'on' : ''].filter(Boolean).join(' ');
       const slot = el('button', cls);
-      slot.setAttribute('aria-label', `Card ${card.number}, ${stateLabel(card)}`);
+      slot.setAttribute('aria-label', `Card ${card.number}, ${stateLabel(card, catalog)}`);
       slot.onclick = () => this.handlers.select(card.id);
       if (filled) slot.append(cropCanvas(card.crop, 24, 34));
       this.strip.append(slot);
@@ -974,9 +998,9 @@ export class View {
     }
   }
 
-  private renderButtons(s: AppSnapshot, captured: boolean) {
+  private renderButtons(s: AppSnapshot, captured: boolean, catalog: Catalog) {
     // Right of the main button: the page's card list (after a capture).
-    const listMode = captured && s.page.instances.length > 0;
+    const listMode = captured && s.page.instances.length > 1;
     setHtml(this.themeBtn, ICONS.list);
     this.themeBtn.setAttribute('aria-label', 'All cards on this page');
     this.themeBtn.style.visibility = listMode ? '' : 'hidden';
@@ -1022,8 +1046,8 @@ export class View {
     else if (page.status === 'processing') label = 'Review so far';
     else if (page.status === 'failed' || page.instances.length === 0) label = 'Scan again';
     else {
-      const n = page.instances.filter(needsReview).length;
-      label = n ? `Check ${n} card${n === 1 ? '' : 's'}` : 'Next scan';
+      const n = page.instances.filter((i) => reviewStatus(i, catalog) === 'ask').length;
+      label = n ? `Check ${plural(n, 'card')}` : 'Next scan';
     }
     this.primaryBtn.classList.toggle('attn', label.startsWith('Check'));
     this.primaryBtn.classList.toggle('paused', label === 'Pause scanning');
@@ -1036,8 +1060,13 @@ export class View {
 
   private renderLayer(s: AppSnapshot, catalog: Catalog) {
     const card = s.selected ? s.page.instances.find((i) => i.id === s.selected) : undefined;
-    const viewerKey = card ? `${this.cardKey(card)}|${s.viewerMode}|${s.compare}|${!!s.bigCrop}|${s.settings.reviewMode}|${s.settings.preferredLanguage}|${s.viewerSearch.query}|${s.viewerSearch.results.length}` : '';
-    const key = JSON.stringify([s.scanSession, s.scanSessions, s.sessionChanging, s.error]) + (s.overlay === 'review' ? `review|${this.reviewKey(s)}|${viewerKey}`
+    this.renderZoom(s, catalog, card);
+    // Only the screen on top can be operated.
+    const covered = s.overlay === 'review' || (s.overlay === 'none' && !!card);
+    for (const part of this.scanner) part.inert = covered;
+    this.layer.inert = !!this.zoom;
+    const viewerKey = card ? `${this.cardKey(card)}|${s.check?.join()}|${s.check ? this.reviewKey(s) : ''}|${s.compare}|${!!s.bigCrop}|${!!s.detail}|${s.settings.preferredLanguage}|${s.viewerSearch.query}|${s.viewerSearch.results.length}` : '';
+    const key = JSON.stringify([s.scanSession, s.scanSessions, s.sessionChanging, s.error]) + (s.overlay === 'review' ? `review|${this.reviewKey(s)}|${s.sessionChanging}|${viewerKey}`
       : s.overlay === 'settings' ? `settings|${JSON.stringify(s.settings)}|${s.runtime.provider}|${this.advancedOpen}`
       : s.overlay === 'collection' ? `collection|${s.collection.rev}|${s.collection.open}|${s.collection.view}|${s.collection.filter}|${s.settings.priceMarket}`
       : s.overlay === 'batch' ? `batch|${s.collection.rev}|${JSON.stringify(s.batch)}|${s.settings.priceMarket}`
@@ -1058,12 +1087,18 @@ export class View {
     const focused = !!input && document.activeElement === input;
     const caret = focused ? [input!.selectionStart, input!.selectionEnd] as const : null;
     this.screenId = screenId;
+    const gridScroll = this.layer.querySelector('.sheetgrid')?.scrollTop ?? 0, bodyScroll = card && this.cardView.id === card.id ? this.layer.querySelector('.vbody')?.scrollTop ?? 0 : 0;
     this.layer.textContent = '';
     if (s.overlay === 'start') this.layer.append(this.startScreen(s));
     else if (s.overlay === 'settings') this.layer.append(this.settingsScreen(s));
     else if (s.overlay === 'collection') this.layer.append(this.collectionScreen(s, catalog));
     else if (s.overlay === 'batch') this.layer.append(this.batchScreen(s, catalog));
-    else if (s.overlay === 'review') this.layer.append(this.reviewPage(s, catalog));
+    else if (s.overlay === 'review') {
+      const review = this.reviewPage(s, catalog);
+      review.inert = !!card;
+      this.layer.append(review);
+      review.querySelector('.sheetgrid')!.scrollTop = gridScroll;
+    }
     // A fade-in from opacity 0 lets the scanner underneath flash through between two screens
     // (Home → Collection → Home, or redrawing Home when switching the workflow).
     if (!overScanner) this.layer.firstElementChild?.classList.add('swap');
@@ -1075,15 +1110,16 @@ export class View {
     }
     const viewer = !!card && (s.overlay === 'none' || s.overlay === 'review');
     if (card && viewer) {
-      const v = this.viewer(card, s, catalog);
+      const v = this.cardReview(card, s, catalog);
       if (this.viewerOpen) v.classList.add('swap'); // already open: switch content without the open animation
       this.layer.append(v);
+      v.querySelector('.vbody')!.scrollTop = bodyScroll;
     }
     this.viewerOpen = viewer;
   }
 
   private cardKey(c: CardInstance): string {
-    return `${c.id}|${c.revision}|${c.state}|${c.step}|${c.valueState}|${c.decision?.kind}|${c.decision?.kind === 'matched' ? c.decision.preferred?.id : ''}|${c.userChoice?.identity}|${!!c.crop}`;
+    return `${c.id}|${c.revision}|${c.state}|${c.step}|${c.valueState}|${c.decision?.kind}|${c.decision?.kind === 'matched' ? c.decision.preferred?.id : ''}|${c.userChoice?.identity}|${JSON.stringify(c.answers)}|${!!c.crop}`;
   }
 
   private reviewKey(s: AppSnapshot): string {
@@ -1148,7 +1184,8 @@ export class View {
       scan.disabled = true;
       small.textContent = `Models failed to load: ${s.runtime.detail}`;
     } else {
-      small.textContent = s.scanSession ? `${s.page.status === 'empty' ? 'Next: page' : 'Review page'} ${s.captureNumber}` : 'One card or a whole binder page';
+      const saved = this.binderCards(s);
+      small.textContent = s.page.instances.length ? `${this.captureName(s)} is not saved yet` : s.scanSession && saved ? `${plural(saved, 'card')} so far` : 'One card or a whole binder page';
     }
     scan.disabled ||= s.sessionChanging || s.cameraOpening;
     wrap.append(scan);
@@ -1166,7 +1203,7 @@ export class View {
     wrap.append(mode);
     wrap.append(el('p', 'modehint', s.settings.workflow === 'batch'
       ? 'Scan page after page; cards are checked in the background and reviewed at the end.'
-      : 'Check each page right after it is scanned.'));
+      : 'Check each scan right away.'));
     wrap.append(this.gamePicker(s));
     const binders = new Set(pages.map((p) => p.sessionId)).size;
     const t = totals(pages);
@@ -1317,7 +1354,7 @@ export class View {
     select(sheet, 'Prices', 'priceMarket', [['EUR', 'Cardmarket (€)'], ['USD', 'TCGplayer ($)']]);
     select(sheet, 'Trigger', 'mode', [['auto', 'Auto when steady'], ['manual', 'Manual']], s.settings.mode === 'repeat' ? 'auto' : s.settings.mode);
     select(sheet, 'Capture feedback', 'captureFeedback', [['vibrate', 'Vibrate or click'], ['off', 'Flash only']]);
-    if (s.settings.workflow === 'page') select(sheet, 'After a scan', 'reviewMode', [['trust', 'Show a Check button'], ['review', 'Open the check automatically']]);
+    if (s.settings.workflow === 'page') select(sheet, 'After a scan', 'reviewMode', [['trust', 'Show the whole page'], ['review', 'Start with the open cards']]);
     select(sheet, 'Theme', 'theme', [['system', 'System'], ['dark', 'Dark'], ['light', 'Light']]);
     const adv = el('details', 'advanced');
     adv.open = this.advancedOpen;
@@ -1350,7 +1387,7 @@ export class View {
     const cardPage = sc ? pages.find((p) => p.key === sc.pageKey) : undefined;
     const savedCard = cardPage?.cards.find((c) => c.number === sc!.number);
     if (cardPage && savedCard && (open?.key === cardPage.key || !open)) {
-      return this.savedCardScreen(s, cardPage, savedCard, catalog, open ? `Page ${cardPage.pageNumber}` : 'All cards');
+      return this.savedCardScreen(s, cardPage, savedCard, catalog, open ? `Page ${cardPage.pageNumber}` : s.collection.view === 'cards' ? 'All cards' : 'Collection');
     }
     const binderName = (id: string) => s.scanSessions.find((x) => x.id === id)?.name ?? 'Binder';
     if (open) {
@@ -1390,7 +1427,7 @@ export class View {
     transfer.append(load);
     wrap.append(transfer);
     if (!pages.length && !s.scanSessions.length) {
-      wrap.append(el('p', 'note', 'Scanned pages appear here once they are saved. Import restores a collection exported from another browser.'));
+      wrap.append(el('p', 'note', 'Scanned cards and pages appear here once they are saved. Import restores a collection exported from another browser.'));
       return wrap;
     }
     const all = totals(pages);
@@ -1421,7 +1458,7 @@ export class View {
       const shown = (s.collection.filter === 'check' ? check : s.collection.filter === 'potential' ? open : entries).sort((a, b) => by(b.c) - by(a.c));
       const list = el('div', 'clist');
       for (const { p, c } of shown) {
-        const where = `${binderName(p.sessionId)} · page ${p.pageNumber}` + (savedNeedsUser(c) && c.name ? ` · ${savedLabel(c)}` : '');
+        const where = `${binderName(p.sessionId)} · ${isSingle(p) ? `card ${cardNumber(pages, p)}` : `page ${p.pageNumber}`}` + (savedNeedsUser(c) && c.name ? ` · ${savedLabel(c)}` : '');
         list.append(this.savedRow(c, where, s, () => this.handlers.openSavedCard(p.key, c.number)));
       }
       if (!shown.length) list.append(el('p', 'note', 'Nothing needs a check.'));
@@ -1436,12 +1473,13 @@ export class View {
         const session = s.scanSessions.find((x) => x.id === id);
         const day = new Date(session?.startedAt ?? list[list.length - 1].savedAt);
         const name = session?.name ?? 'Binder';
+        const pageCount = list.filter((p) => !isSingle(p)).length, contents = [pageCount ? plural(pageCount, 'page') : '', plural(t.cards, 'card')].filter(Boolean).join(' · ');
         // Name and value on one line, details below, then the binder's actions in one row.
         const summary = el('div', 'session-summary');
         const line = el('div', 'session-line');
         const value = this.valueWithHistory(t, list, id, name, 'cv');
         line.append(el('div', 'sn', name), value.amount);
-        summary.append(line, el('div', 'k', `${day.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} · ${plural(list.length, 'page')} · ${plural(t.cards, 'card')}`));
+        summary.append(line, el('div', 'k', `${day.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} · ${contents}`));
         const actions = el('div', 'session-actions');
         const resume = el('button', 'ghost', 'Continue scanning');
         resume.setAttribute('aria-label', `Continue ${name}`);
@@ -1458,12 +1496,17 @@ export class View {
         del.setAttribute('aria-label', `Delete ${name}`);
         del.disabled = s.sessionChanging;
         del.onclick = async () => {
-          if (await confirmDialog({ title: `Delete “${name}”?`, message: `Its ${plural(list.length, 'saved page')} and ${plural(t.cards, 'card')} are removed from this browser. This cannot be undone.`, confirm: 'Delete binder', danger: true })) this.handlers.deleteSession(id);
+          if (await confirmDialog({ title: `Delete “${name}”?`, message: `Its ${contents} are removed from this browser. This cannot be undone.`, confirm: 'Delete binder', danger: true })) this.handlers.deleteSession(id);
         };
         actions.append(resume, rename, del);
         head.append(summary, value.history, actions);
         wrap.append(head);
         for (const p of list) {
+          if (isSingle(p) && p.cards.length) {
+            const c = p.cards[0], n = cardNumber(pages, p);
+            wrap.append(swipeToDelete(this.savedRow(c, `card ${n}`, s, () => this.handlers.openSavedCard(p.key, c.number)), `Delete card ${n}`, () => this.handlers.deleteSaved(p.key)));
+            continue;
+          }
           const b = el('button', 'prow');
           const thumbs = el('div', 'pthumbs');
           for (const c of p.cards.slice(0, 6)) {
@@ -1477,7 +1520,7 @@ export class View {
           wrap.append(swipeToDelete(b, `Delete page ${p.pageNumber}`, () => this.handlers.deleteSaved(p.key)));
         }
       }
-      wrap.append(el('p', 'note', 'Swipe a page left to delete it.'));
+      wrap.append(el('p', 'note', 'Swipe a card or page left to delete it.'));
     }
     wrap.append(el('p', 'note', `Prices: ${s.priceDescription}. ≈ is converted from the other market. “Still to check” is the highest plausible price of cards whose version is open. Unknown prices are never counted as zero. Tap a total to see its history.`));
     return wrap;
@@ -1522,7 +1565,7 @@ export class View {
     const top = el('div', 'sctop');
     const image = el('div', 'scimg');
     image.append(el('div', 'k', 'Your scan'));
-    if (sc.image) image.append(cropCanvas(sc.image, sc.image.width, sc.image.height, 'single'));
+    if (sc.image) image.append(this.scanButton(cropCanvas(sc.image, sc.image.width, sc.image.height, 'single')));
     else if (saved.thumb) { const img = el('img', 'single'); img.src = saved.thumb; img.alt = ''; image.append(img); }
     else image.append(el('div', 'ph single', 'No image'));
     top.append(image);
@@ -1547,7 +1590,7 @@ export class View {
       row.append(use, cancel);
       wrap.append(row);
     } else {
-      wrap.append(el('div', 'k', [`Page ${page.pageNumber} · card ${saved.number}`, saved.checkedByUser ? 'checked by you' : saved.identity ? 'matched by the scanner' : savedLabel(saved),
+      wrap.append(el('div', 'k', [isSingle(page) ? `Card ${cardNumber(s.collection.pages, page)}` : `Page ${page.pageNumber} · card ${saved.number}`, saved.checkedByUser ? 'checked by you' : saved.identity ? 'matched by the scanner' : savedLabel(saved),
         saved.languageAssumed ? `${languageName(s.settings.preferredLanguage)} assumed` : ''].filter(Boolean).join(' · ')));
       const read = readingText(saved.reading);
       if (read) wrap.append(el('div', 'k', read));
@@ -1795,84 +1838,6 @@ export class View {
     return { amount, history };
   }
 
-  private valueBlock(card: CardInstance, m: MatchResult, catalog: Catalog): HTMLElement[] {
-    const v = card.value;
-    if (card.valueState === 'loading' || card.valueState === 'idle') {
-      const w = el('div', 'wait');
-      w.append(el('span', 'spin'), document.createTextNode('Loading prices…'));
-      return [w];
-    }
-    if (card.valueState === 'failed' || !v) return [el('div', 'wait', 'Price lookup failed. Value unknown.')];
-    const pref = m.preferred;
-    const block = el('div', 'val');
-    block.append(el('div', 'big', v.preferred ? formatQuote(v.preferred) : v.likely ? `from ${formatMoney(v.likely.amount, v.currency!, v.likely.converted)}` : 'Value unknown'));
-    const doubt = v.preferred && doubtText(v.preferred);
-    if (doubt) block.append(el('div', 'potential', doubt));
-    if (v.potential) block.append(el('div', 'potential', potentialText(v.potential, v.currency!, catalog, pref?.id)));
-    if (v.drop) block.append(el('div', 'potential', dropText(v.drop, v.currency!)));
-    const read = readingText(m.reading);
-    if (read) block.append(el('div', 'k', read));
-    const basis = priceBasisText(m.reading, v.finishes, v.preferred && { currency: v.preferred.currency, converted: !!v.preferred.converted });
-    if (basis) block.append(el('div', 'k', basis));
-    block.append(el('div', 'k', [!v.preferred && v.likely ? 'Cheapest version' : '', pref ? languageName(pref.language) + (m.languageAssumed ? ' assumed' : '') : '', v.source && v.asOf ? `${v.source.split(' (')[0]}, ${v.asOf}` : ''].filter(Boolean).join(' · ')));
-    const trend = v.preferred && trendText(v.preferred.amount, v.preferred.avg7, v.preferred.currency);
-    if (trend) block.append(el('div', 'k', trend));
-    const finish = m.finish ?? finishRead(v.finishes, evidenceFor(pref?.id ?? '', m.reading));
-    if (v.finishes.length) block.append(finishPicker(v.finishes, finish, (f) => this.handlers.chooseFinish(card.id, f)));
-    if (pref && (!finish || finish === v.finishes[0])) block.append(priceHistoryBlock(pref.id, this.handlers.priceHistory));
-    // Other versions only when they could change the value.
-    if (v.plausible > 1 && (v.high === null || v.low !== v.high)) {
-      const r2 = el('div', 'vrow');
-      r2.style.marginTop = '10px';
-      r2.append(el('span', 'k', 'Other versions'), el('span', 'mono', formatRange(v)));
-      block.append(r2);
-      if (v.low !== null) block.append(this.rangeBar(v));
-      if (v.priced < v.plausible) block.append(el('div', 'k', `${v.priced} of ${v.plausible} versions priced`));
-    }
-    const conv = v.preferred?.converted;
-    if (conv) block.append(el('div', 'k', `≈ No ${v.preferred!.currency === 'EUR' ? 'Cardmarket' : 'TCGplayer'} price for this version; converted from the ${conv.from === 'USD' ? 'TCGplayer $' : 'Cardmarket €'} price at 1 ${conv.from} = ${conv.rate} ${v.preferred!.currency} (${conv.source}, ${conv.date}).`));
-    else if (v.converted) block.append(el('div', 'k', '≈ Some versions are priced by currency conversion.'));
-    if (v.cue || v.rangeIncomplete) {
-      const box = el('div', 'cuebox');
-      box.innerHTML = ICONS.cue;
-      const text = el('div');
-      if (v.cue?.kind === 'check-variant') {
-        const alt = v.cue.alternative;
-        text.innerHTML = `<b>Check variant.</b> `;
-        text.append(document.createTextNode(`${versionText(alt, v.cue.finish, pref ?? undefined)} is listed at ${formatMoney(v.cue.amount, v.currency ?? 'USD')}. Choose it if it is that one.`));
-      } else if (v.cue?.kind === 'variant-unpriced') {
-        text.innerHTML = `<b>Variant unpriced.</b> `;
-        text.append(document.createTextNode(`The ${languageName(v.cue.alternative.language)} version has no price, so the upper bound is unknown.`));
-      } else {
-        text.innerHTML = '<b>Range incomplete.</b> ';
-        text.append(document.createTextNode('A possible version has no price yet, so the upper bound is unknown.'));
-      }
-      box.append(text);
-      block.append(box);
-    }
-    return [block];
-  }
-
-  private rangeBar(v: ValueSummary): HTMLElement {
-    const LO = Math.log10(0.05), HI = Math.log10(500);
-    const pos = (x: number) => Math.max(0, Math.min(100, ((Math.log10(x) - LO) / (HI - LO)) * 100));
-    const wrap = el('div');
-    const track = el('div', 'track');
-    const left = pos(v.low!), right = v.high !== null ? pos(v.high) : 100;
-    const pl = el('span', `pl${v.high === null ? ' open' : ''}`);
-    pl.style.cssText = `left:${left}%;width:${Math.max(1, right - left)}%`;
-    track.append(pl);
-    if (v.preferred) {
-      const es = el('span', 'es');
-      es.style.cssText = `left:calc(${pos(v.preferred.amount)}% - 2px);width:4px`;
-      track.append(es);
-    }
-    const ticks = el('div', 'ticks');
-    for (const t of [0.05, 0.5, 5, 50, 500]) ticks.append(el('span', '', formatMoney(t, v.currency ?? 'USD')));
-    wrap.append(track, ticks);
-    return wrap;
-  }
-
   private screenId = '';
   private refImages = new Map<string, { img: HTMLImageElement; build: number }>();
   private build = 0;
@@ -1941,279 +1906,474 @@ export class View {
     return c;
   }
 
-  /** The user's crop beside a catalog image (matched card, or a candidate being compared). */
-  private panes(card: CardInstance, s: AppSnapshot, ref: CatalogCard, refLabel: string): HTMLElement[] {
-    const mine = el('div', 'pane');
-    mine.append(el('div', 'k', 'Your scan'), s.bigCrop ? cropCanvas(s.bigCrop, 300, 419) : cropCanvas(card.crop, 300, 419));
-    const theirs = el('div', 'pane');
-    theirs.append(el('div', 'k', refLabel), this.refImage(ref));
-    return [mine, theirs];
+  /** Header of the review screens: X at the left, what is shown in the middle, scan again at the right. */
+  private reviewHead(title: string, sub: string, close: string, onClose: () => void, rescan: boolean, disabled = false): HTMLElement {
+    const head = el('div', 'vhead');
+    const x = el('button', 'vbtn');
+    x.innerHTML = ICONS.x;
+    x.setAttribute('aria-label', close);
+    x.onclick = onClose;
+    const name = el('div', 'vtitle');
+    name.append(el('b', '', title), el('small', '', sub));
+    head.append(x, name);
+    if (!rescan) head.append(el('span', 'vbtn'));
+    else {
+      const again = el('button', 'vbtn');
+      again.innerHTML = ICONS.rescan;
+      again.setAttribute('aria-label', 'Scan again');
+      again.disabled = disabled;
+      again.onclick = () => this.handlers.rescan();
+      head.append(again);
+    }
+    return head;
   }
 
-  private viewer(card: CardInstance, s: AppSnapshot, catalog: Catalog): HTMLElement {
-    this.build++;
-    const page = s.page;
-    const index = page.instances.findIndex((i) => i.id === card.id);
-    const review = s.settings.reviewMode === 'review' || !!s.checking;
-    const settled = card.state === 'confirmed' || card.state === 'needs-attention' || card.state === 'skipped' || card.state === 'back';
-    const m = card.decision?.kind === 'matched' ? card.decision : null;
-    const shown = card.state === 'confirmed' && m ? displayCard(m, catalog) : undefined;
-    const game = this.scannerGame(s, catalog);
-    const list = settled && card.hits ? candidates(card.hits, catalog, s.settings.preferredLanguage, 6, game) : [];
-    const searched: Candidate[] = s.viewerSearch.results.map((c) => ({ family: c.family, card: c, versions: catalog.family(c.id), score: NaN }));
-    const comparing = s.compare ? list.find((c) => c.family === s.compare) ?? searched.find((c) => c.family === s.compare) : undefined;
+  /** The user's picture of a card; tapping it opens the zoom. */
+  private scanButton(image: HTMLElement): HTMLElement {
+    const b = el('button', 'scanbtn');
+    b.setAttribute('aria-label', 'Enlarge your scan');
+    b.append(image);
+    b.insertAdjacentHTML('beforeend', `<span class="mag">${ICONS.magnifier}</span>`);
+    b.onclick = () => this.handlers.zoom(true);
+    return b;
+  }
 
-    // Unresolved cards: smaller image so the candidates to pick from are visible without scrolling.
-    const wrap = el('div', `viewer${card.state === 'needs-attention' || card.state === 'skipped' ? ' pick' : ''}`);
+  /** View state of the open card: the line being changed and the section opened below the lines. */
+  private cardView: { id: string; focus: FactKey | null; section: 'other' | 'photo' | 'price' | null } = { id: '', focus: null, section: null };
+
+  /** One card after a scan: what was read, what it is worth, and the questions that are left, one at a time. */
+  private cardReview(card: CardInstance, s: AppSnapshot, catalog: Catalog): HTMLElement {
+    this.build++;
+    if (this.cardView.id !== card.id) this.cardView = { id: card.id, focus: null, section: null };
+    const ui = this.cardView, page = s.page, single = page.instances.length === 1;
+    const status = reviewStatus(card, catalog), list = cardChecklist(card, catalog);
+    const m = card.state === 'confirmed' && card.decision?.kind === 'matched' ? card.decision : null;
+    const shown = m ? displayCard(m, catalog) : undefined;
+    const settled = card.state !== 'queued' && card.state !== 'recognizing' && card.state !== 'verifying';
+    const unresolved = card.state === 'needs-attention' || card.state === 'skipped';
+    const found = settled && card.hits ? candidates(card.hits, catalog, s.settings.preferredLanguage, 6, this.scannerGame(s, catalog)) : [];
+    const searched: Candidate[] = s.viewerSearch.results.map((c) => ({ family: c.family, card: c, versions: catalog.family(c.id), score: NaN }));
+    const comparing = s.compare ? found.find((c) => c.family === s.compare) ?? searched.find((c) => c.family === s.compare) : undefined;
+    if (ui.focus && !list?.facts.some((f) => f.key === ui.focus && f.choices.length > 1)) ui.focus = null;
+    const current = comparing ? null : ui.focus ?? list?.ask[0] ?? null;
+
+    const wrap = el('div', 'viewer');
     wrap.setAttribute('role', 'dialog');
-    wrap.setAttribute('aria-label', `Card ${card.number} details`);
-    const top = el('div', 'vtop');
-    const btn = (html: string, label: string, fn: () => void, disabled = false) => {
-      const b = el('button', 'vbtn');
-      b.innerHTML = html;
-      b.setAttribute('aria-label', label);
-      b.disabled = disabled;
-      b.onclick = fn;
-      return b;
-    };
-    top.append(btn(ICONS.close, 'Close', () => this.handlers.select(null)),
-      el('div', 't', s.checking ? `CHECK ${s.checking.index + 1} OF ${s.checking.total}` : `CARD ${card.number} OF ${page.instances.length}${card.userChoice ? ' · CHECKED BY YOU' : ''}`),
-      btn(ICONS.prev, 'Previous card', () => this.handlers.step(-1), index <= 0),
-      btn(ICONS.next, 'Next card', () => this.handlers.step(1), index >= page.instances.length - 1));
-    wrap.append(top);
+    const title = single ? this.captureName(s) : `Card ${card.number} of ${page.instances.length}`;
+    wrap.setAttribute('aria-label', title);
+    wrap.append(this.reviewHead(title, single ? s.scanSession?.name ?? '' : this.captureName(s), single ? 'Close' : 'Close, back to the page',
+      () => this.handlers.select(null), single, s.sessionChanging));
+    if (s.check && s.check.length > 1) wrap.append(this.jumpRow(s, catalog, card.id));
 
     const body = el('div', 'vbody');
-    const image = el('div', 'vimg');
-    if (comparing) image.append(...this.panes(card, s, comparing.card, 'Compare'));
-    else if (s.viewerMode === 'photo') image.append(this.photoCanvas(card, s));
-    else if (shown) image.append(...this.panes(card, s, shown, 'Catalog'));
-    else image.append(s.bigCrop ? cropCanvas(s.bigCrop, 630, 880, 'single') : card.crop ? cropCanvas(card.crop, 224, 312, 'single') : el('div', 'ph single', 'Not straightened yet'));
-    body.append(image);
-    if (!comparing) {
-      const seg = el('div', 'seg');
-      for (const [mode, label] of [['card', 'Card'], ['photo', 'In photo']] as const) {
-        const b = el('button', s.viewerMode === mode ? 'on' : '', label);
-        b.onclick = () => this.handlers.viewerMode(mode);
-        seg.append(b);
+    const image = s.detail ?? s.bigCrop ?? card.crop;
+    if (comparing) body.append(...this.comparison(card, s, comparing));
+    else {
+      const top = el('div', `cardtop${unresolved || !settled || card.state === 'back' ? ' alone' : ''}`);
+      const scan = el('div', 'shot');
+      const small = s.bigCrop ?? card.crop;
+      scan.append(small ? this.scanButton(cropCanvas(small, 130, 182)) : el('div', 'ph', 'No picture yet'), el('small', '', 'Your scan'));
+      top.append(scan);
+      if (shown) {
+        const ref = el('div', 'shot cat');
+        ref.append(this.refImage(shown), el('small', '', 'Catalog'));
+        top.append(ref);
       }
-      body.append(seg);
+      top.append(this.statusMark(card, status, list, ui.focus), this.nameAndPrice(card, list, shown));
+      body.append(top);
+      if (list) body.append(this.factLines(card, list, current, image));
+      else if (unresolved) body.append(el('p', 'vhint', this.hint(card, catalog)));
+      else if (card.state === 'back') body.append(el('p', 'vhint', 'The back of a card is not counted or saved. If this is the front, pick the card below.'));
     }
 
-    // Result
-    const subject = comparing?.card ?? shown;
-    const name = el('div', 'vname', subject?.name ?? (card.state === 'back' ? 'Card back'
-      : card.state === 'needs-attention' || card.state === 'skipped' ? 'Not identified' : 'Checking…'));
-    if (subject) name.append(el('span', 'vid', subject.cardId));
-    body.append(name);
-    if (!comparing) body.append(el('div', 'k', stateLabel(card) + (s.settings.diagnostics && shown ? ` · ${shown.id}` : '')));
-    if (!comparing && m && card.state === 'confirmed') body.append(...this.valueBlock(card, m, catalog));
-    // Versions of the artwork: one tap (or pick) confirms the exact version.
-    const versions = comparing?.versions ?? (shown ? catalog.family(shown.id) : []);
-    if (versions.some(isArtwork)) {
-      const chosen = !comparing && m?.languageEvidence === 'user' ? card.userChoice?.identity ?? null : null;
-      body.append(printingPicker(versionsOf(versions), chosen, (id) => this.handlers.choose(card.id, id, true, review && !comparing)));
-    } else if (versions.length > 1) {
-      const chips = el('div', 'chips');
-      for (const v of versions) {
-        const on = !comparing && card.userChoice?.identity === v.id && m?.languageEvidence === 'user';
-        const b = el('button', on ? 'on' : '', languageName(v.language));
-        b.setAttribute('aria-label', `${languageName(v.language)} version`);
-        b.setAttribute('aria-pressed', String(on));
-        b.onclick = () => this.handlers.choose(card.id, v.id, true, review && !comparing);
-        chips.append(b);
+    // Everything that is not needed to answer stays closed, except picking the card when there is no match.
+    const pick = comparing || unresolved || card.state === 'back';
+    if (settled && !comparing) {
+      const links = el('div', 'vlinks');
+      for (const [key, label] of [['other', 'Not this card?'], ['photo', 'Show in photo'], ['price', 'Price details']] as const) {
+        if (pick && key !== 'photo') continue;
+        const b = el('button', 'linkbtn', label);
+        b.setAttribute('aria-expanded', String(ui.section === key));
+        b.onclick = () => {
+          ui.section = ui.section === key ? null : key;
+          this.rerender();
+          if (ui.section) this.layer.querySelector('.vlinks')?.nextElementSibling?.scrollIntoView({ block: 'nearest' });
+        };
+        links.append(b);
       }
-      body.append(chips);
+      body.append(links);
     }
-    if (!comparing && m && m.languageFallback && shown && shown.language !== m.preferredLanguage) {
-      body.append(el('div', 'k', `No ${languageName(m.preferredLanguage)} version in the catalog · ${languageName(shown.language)} card and price shown`));
-    }
-    if (!comparing && card.state === 'back') {
-      body.append(el('div', 'k', 'The back of a card: not matched, valued or saved. If it is a card front, tap the matching card below.'));
-    }
-    if (!comparing && (card.state === 'needs-attention' || card.state === 'skipped')) {
-      const box = el('div', 'cuebox');
-      box.innerHTML = ICONS.att;
-      box.append(el('div', '', this.hint(card, catalog)));
-      body.append(box);
-    }
-    if (!settled) {
-      const w = el('div', 'wait');
-      if (card.state !== 'queued') w.append(el('span', 'spin'));
-      w.append(document.createTextNode(card.state === 'queued' ? 'Waiting to check. Cards are checked one at a time.' : 'Checking card…'));
-      body.append(w);
-    }
-
-    // Candidates and catalog search: tap one to compare it side by side with your card.
-    const candRow = (items: Candidate[]) => {
-      const row = el('div', 'crow');
-      for (const c of items) {
-        const t = el('button', `cand${comparing?.family === c.family ? ' on' : ''}`);
-        t.setAttribute('aria-label', `Compare with ${c.card.name} ${c.card.cardId}`);
-        t.append(this.refImage(c.card), el('div', 'cn', c.card.name), el('div', 'k', c.card.cardId + (s.settings.diagnostics && Number.isFinite(c.score) ? ` · ${c.score.toFixed(2)}` : '')));
-        t.onclick = () => this.handlers.compare(comparing?.family === c.family ? null : c.family);
-        row.append(t);
-      }
-      return row;
-    };
-    if (list.length) {
-      const cands = el('div', 'cands');
-      cands.append(el('div', 'k', card.state === 'confirmed' ? 'Closest matches' : card.state === 'back' ? 'Closest card fronts' : 'Tap the matching card'), candRow(list));
-      body.append(cands);
-    }
-    if (settled && card.state !== 'back') {
-      const search = el('div', 'cands');
-      search.append(el('div', 'k', 'Not there? Search by name or number'), this.searchField(s.viewerSearch.query, (q) => this.handlers.viewerSearch(q)));
-      if (s.viewerSearch.query.trim().length >= 2) search.append(searched.length ? candRow(searched) : el('div', 'k', 'No catalog entries found.'));
-      body.append(search);
-    }
-    if (s.settings.diagnostics && card.decision?.top) {
-      const d = card.decision;
-      const c = el('div', 'cands k');
-      c.append(el('div', '', `similarity ${d.top!.score.toFixed(3)} · margin ${d.margin.toFixed(3)} (thresholds ${d.thresholds.minScore}/${d.thresholds.minMargin}, ${d.thresholds.calibrated ? 'calibrated' : 'uncalibrated'})`));
-      if (card.quality) c.append(el('div', '', `crop short side ${Math.round(card.quality.shortSide)} px · glare ${(card.quality.glare * 100).toFixed(1)}%`));
-      if (card.ms) c.append(el('div', '', `rectify ${card.ms.rectify.toFixed(0)} ms · embed ${card.ms.embed.toFixed(0)} ms · search ${card.ms.search.toFixed(0)} ms`));
-      body.append(c);
-    }
-    wrap.append(body);
-
-    // Actions
-    const act = el('div', 'vact');
-    if (comparing) {
-      const back = el('button', 'ghost', 'Not this');
-      back.onclick = () => this.handlers.compare(null);
-      const pick = el('button', 'primary', 'This is it');
-      pick.onclick = () => this.handlers.choose(card.id, comparing.card.id, false, review);
-      act.append(back, pick);
-    } else if (settled) {
-      const none = el('button', 'linkbtn', 'None of these');
-      none.onclick = () => this.handlers.chooseNone(card.id);
-      if (card.state === 'back') {
-        const next = el('button', 'primary', index < page.instances.length - 1 ? 'Next' : 'Done');
-        next.onclick = () => (index < page.instances.length - 1 ? this.handlers.step(1) : this.handlers.select(null));
-        act.append(next);
-      } else if (card.state === 'confirmed') {
-        const ok = el('button', 'primary', review ? (index < page.instances.length - 1 ? 'Correct · next' : 'Correct · done') : 'Next');
-        ok.onclick = () => (review && shown ? this.handlers.choose(card.id, shown.id, false, true) : this.handlers.step(1));
-        if (!review && index >= page.instances.length - 1) ok.textContent = 'Done', ok.onclick = () => this.handlers.select(null);
-        act.append(none, ok);
-      } else {
-        const retry = el('button', 'linkbtn', 'Retry');
-        retry.onclick = () => this.handlers.retry(card.id);
-        // Not in the catalog (recorded as a training example) vs. decide later.
-        const notListed = el('button', 'ghost', 'None of these');
-        notListed.onclick = () => this.handlers.chooseNone(card.id);
-        const later = el('button', 'primary', card.state === 'skipped' ? 'Next' : 'Decide later');
-        later.onclick = () => (card.state === 'skipped' ? this.handlers.step(1) : this.handlers.skip(card.id));
-        // Same pixels + same model = same result: retrying only helps when the run was cut short.
-        if (card.reason === 'timeout' || card.reason === 'error') act.append(retry);
-        act.append(notListed, later);
-      }
-    } else {
-      const next = el('button', 'ghost', 'Next card');
-      next.onclick = () => this.handlers.step(1);
-      act.append(next);
-    }
-    wrap.append(act);
+    if (!comparing && ui.section === 'photo') { const p = el('div', 'vimg'); p.append(this.photoCanvas(card, s)); body.append(p); }
+    if (pick || (settled && ui.section === 'other')) body.append(...this.otherCards(card, s, found, searched, comparing?.family ?? null));
+    else if (ui.section === 'price' && m) body.append(this.priceDetails(card, m));
+    if (s.settings.diagnostics && card.decision?.top) body.append(this.diagnostics(card, shown));
+    wrap.append(body, this.reviewActions(card, s, catalog, list, current, comparing?.card ?? null, settled));
 
     // Swipe between cards; arrow keys and Escape on desktop.
     let x0: number | null = null;
-    image.addEventListener('touchstart', (e) => { x0 = e.touches[0].clientX; }, { passive: true });
-    image.addEventListener('touchend', (e) => {
-      if (x0 === null) return;
-      const dx = e.changedTouches[0].clientX - x0;
+    body.addEventListener('touchstart', (e) => { x0 = (e.target as HTMLElement).closest('.crow, .phplot') ? null : e.touches[0].clientX; }, { passive: true });
+    body.addEventListener('touchend', (e) => {
+      const dx = x0 === null ? 0 : e.changedTouches[0].clientX - x0;
       x0 = null;
-      if (Math.abs(dx) > 50) this.handlers.step(dx < 0 ? 1 : -1);
+      if (Math.abs(dx) > 70) this.handlers.step(dx < 0 ? 1 : -1);
     });
     wrap.tabIndex = -1;
     wrap.addEventListener('keydown', (e) => {
-      if (e.target instanceof HTMLInputElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
       if (e.key === 'ArrowRight') this.handlers.step(1);
       else if (e.key === 'ArrowLeft') this.handlers.step(-1);
       else if (e.key === 'Escape') this.handlers.select(null);
     });
-    requestAnimationFrame(() => { if (!wrap.contains(document.activeElement)) wrap.focus({ preventScroll: true }); });
+    requestAnimationFrame(() => { if (!this.zoom && !wrap.contains(document.activeElement)) wrap.focus({ preventScroll: true }); });
     return wrap;
   }
 
+  /** The cards of a page that need the user: where you are and what is done. */
+  private jumpRow(s: AppSnapshot, catalog: Catalog, open: string): HTMLElement {
+    const row = el('div', 'jumps');
+    for (const id of s.check!) {
+      const card = s.page.instances.find((i) => i.id === id);
+      if (!card) continue;
+      const done = reviewStatus(card, catalog) === 'done';
+      const b = el('button', id === open ? 'on' : '');
+      b.innerHTML = mark(done ? 'ok' : 'ask', 17);
+      b.append(el('span', '', `Card ${card.number}`));
+      b.setAttribute('aria-label', `Card ${card.number}, ${stateLabel(card, catalog)}`);
+      if (id === open) b.setAttribute('aria-current', 'true');
+      b.onclick = () => this.handlers.select(id);
+      row.append(b);
+    }
+    requestAnimationFrame(() => row.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    return row;
+  }
+
+  private statusMark(card: CardInstance, status: ReviewStatus, list: Checklist | null, focus: FactKey | null): HTMLElement {
+    const asked = list?.ask.length ?? 0;
+    const [kind, text] = card.valueState === 'loading' && !card.quotes ? ['wait', 'Loading prices'] as const
+      : status === 'working' ? ['wait', card.state === 'queued' ? 'Waiting to be checked' : 'Checking the card'] as const
+        : status === 'back' ? ['none', 'Card back, not counted'] as const
+          : card.state === 'needs-attention' ? ['ask', 'Which card is it?'] as const
+            : asked ? ['ask', `${plural(asked, 'question')} for you`] as const
+              : focus ? ['ask', 'Change your answer'] as const
+                : status === 'kept' ? ['ask', card.state === 'skipped' && card.userChoice ? 'Not in the catalog' : 'Kept open'] as const
+                  : ['ok', 'All set'] as const;
+    const d = el('div', `cstat ${kind}`);
+    d.setAttribute('role', 'status');
+    if (kind === 'wait') d.append(el('span', 'spin')); else d.innerHTML = mark(kind, 32);
+    d.append(el('span', '', text));
+    return d;
+  }
+
+  private nameAndPrice(card: CardInstance, list: Checklist | null, shown: CatalogCard | undefined): HTMLElement {
+    const d = el('div', 'cname');
+    if (!shown || !list) {
+      d.append(el('div', 'cn1', card.state === 'back' ? 'Card back' : card.state === 'needs-attention' || card.state === 'skipped' ? 'Not identified' : 'Checking…'));
+      return d;
+    }
+    const name = el('div', 'cn1', shown.name);
+    // The printed number alone does not name the set.
+    if (shown.game !== 'yugioh' && shown.number) name.append(el('span', 'vid', shown.cardId));
+    d.append(name, el('div', 'cprice', card.valueState === 'failed' ? 'No price: lookup failed' : !card.quotes ? '…' : this.rangeText(list)));
+    const doubt = card.value?.preferred && doubtText(card.value.preferred);
+    if (doubt) d.append(el('div', 'cdoubt', doubt));
+    return d;
+  }
+
+  /** "€3.83", or "€3.83 to €94" while the version is open. */
+  private rangeText(list: Checklist): string {
+    if (list.low === null || !list.currency) return 'No price known';
+    const low = formatMoney(list.low, list.currency, list.converted);
+    return list.high === list.low ? low : `${low} to ${formatMoney(list.high!, list.currency)}`;
+  }
+
+  /** One line per fact; the question being asked is open, with its answers. */
+  private factLines(card: CardInstance, list: Checklist, current: FactKey | null, image: ImageBitmap | null): HTMLElement {
+    const box = el('div', 'facts');
+    const language = list.facts.find((f) => f.key === 'language'), code = list.facts.find((f) => f.key === 'code');
+    // On short screens a read set code and its language share a line.
+    const merged = !!language && code?.state === 'sure' && language.state === 'sure' && current !== 'language' && current !== 'code';
+    if (merged) box.classList.add('merge');
+    for (const f of list.facts) box.append(f.key === current ? this.questionPanel(card, f, image) : this.factLine(f, list, image, f.key === 'code' && merged ? language.text : null));
+    return box;
+  }
+
+  private factLine(f: Fact, list: Checklist, image: ImageBitmap | null, language: string | null): HTMLElement {
+    const picture = f.spot && f.state === 'sure' && f.key === 'code' && !f.answered && image ? spotCanvas(image, f.spot, 'snip') : null;
+    const change = f.choices.length > 1;
+    const row = el(picture || change ? 'button' : 'div', `fact ${f.state} f-${f.key}`);
+    row.innerHTML = mark(f.state === 'sure' ? 'ok' : f.state === 'open' ? 'ask' : f.state === 'assumed' ? 'assumed' : 'none');
+    row.append(el('span', 'fl', f.label), el('b', f.key === 'code' ? 'mono' : '', f.text));
+    if (language) row.append(el('b', 'flang', language));
+    if (picture) {
+      row.append(picture);
+      row.setAttribute('aria-label', `${f.label} ${f.text}. Enlarge your scan`);
+      row.onclick = () => this.handlers.zoom(true);
+      return row;
+    }
+    const waiting = f.state === 'open' && list.ask.includes(f.key);
+    const side = el('span', 'fnote', f.state === 'open' ? (waiting ? 'comes next' : 'Answer') : f.note ?? '');
+    if (change && f.state !== 'open') side.append(el('u', '', f.state === 'unknown' ? 'Choose' : 'Change'));
+    row.append(side);
+    if (change) row.onclick = () => { this.cardView.focus = f.key; this.rerender(); };
+    return row;
+  }
+
+  private questionPanel(card: CardInstance, f: Fact, image: ImageBitmap | null): HTMLElement {
+    const box = el('div', 'qbox');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', f.question);
+    const q = el('h3');
+    q.innerHTML = mark('ask', 24);
+    q.append(el('span', '', f.question));
+    box.append(q);
+    if (f.spot && image) {
+      const look = this.scanButton(spotCanvas(image, f.spot, f.spot.width > f.spot.height * 2 ? 'wide' : ''));
+      look.classList.add('spot');
+      look.setAttribute('aria-label', 'This spot on your scan, enlarge');
+      box.append(look);
+    }
+    const answer = (value: string) => { this.cardView.focus = null; this.handlers.answer(card.id, f.key, value); };
+    const now = card.answers[f.key];
+    if (f.choices.length > 6) {
+      const sel = el('select');
+      sel.setAttribute('aria-label', f.question);
+      const none = el('option', '', 'Choose…');
+      none.value = '';
+      sel.append(none);
+      for (const c of f.choices) {
+        const o = el('option', '', [c.label, c.price, c.hint].filter(Boolean).join(' · '));
+        o.value = c.value;
+        o.selected = c.value === now;
+        sel.append(o);
+      }
+      sel.onchange = () => { if (sel.value) answer(sel.value); };
+      box.append(sel);
+      return box;
+    }
+    const grid = el('div', 'opts');
+    for (const c of f.choices) {
+      const b = el('button', c.value === now ? 'on' : '');
+      b.setAttribute('aria-pressed', String(c.value === now));
+      b.append(el('span', '', c.label), el('b', '', c.price));
+      if (c.hint) b.append(el('small', '', c.hint));
+      b.onclick = () => answer(c.value);
+      grid.append(b);
+    }
+    box.append(grid);
+    return box;
+  }
+
+  private comparison(card: CardInstance, s: AppSnapshot, c: Candidate): HTMLElement[] {
+    const image = el('div', 'vimg'), mine = el('div', 'pane'), theirs = el('div', 'pane'), small = s.bigCrop ?? card.crop;
+    mine.append(small ? this.scanButton(cropCanvas(small, 300, 419)) : el('div', 'ph', 'No picture'), el('small', '', 'Your scan'));
+    theirs.append(this.refImage(c.card), el('small', '', 'Catalog'));
+    image.append(mine, theirs);
+    const name = el('div', 'vname', c.card.name);
+    if (!isArtwork(c.card)) name.append(el('span', 'vid', c.card.cardId));
+    return [image, name];
+  }
+
+  /** Other catalog cards: the closest matches and a search. Tapping one shows it beside the scan. */
+  private otherCards(card: CardInstance, s: AppSnapshot, found: Candidate[], searched: Candidate[], comparing: string | null): HTMLElement[] {
+    const row = (items: Candidate[]) => {
+      const r = el('div', 'crow');
+      for (const c of items) {
+        const t = el('button', `cand${comparing === c.family ? ' on' : ''}`);
+        t.setAttribute('aria-label', `Compare with ${c.card.name} ${c.card.cardId}`);
+        t.append(this.refImage(c.card), el('div', 'cn', c.card.name), el('div', 'k', (isArtwork(c.card) ? '' : c.card.cardId) + (s.settings.diagnostics && Number.isFinite(c.score) ? ` · ${c.score.toFixed(2)}` : '')));
+        t.onclick = () => this.handlers.compare(comparing === c.family ? null : c.family);
+        r.append(t);
+      }
+      return r;
+    };
+    const out: HTMLElement[] = [];
+    if (found.length) {
+      const near = el('div', 'cands');
+      near.append(el('h3', '', card.state === 'confirmed' ? 'Closest cards' : 'Tap the matching card'), row(found));
+      out.push(near);
+    }
+    const search = el('div', 'cands');
+    search.append(el('h3', '', 'Not there? Search by name or number'), this.searchField(s.viewerSearch.query, (q) => this.handlers.viewerSearch(q)));
+    if (s.viewerSearch.query.trim().length >= 2) search.append(searched.length ? row(searched) : el('p', 'vhint', 'No catalog entries found.'));
+    if (card.state === 'confirmed') {
+      const none = el('button', 'linkbtn', 'None of these');
+      none.onclick = () => { this.cardView.section = null; this.handlers.chooseNone(card.id); };
+      search.append(none);
+    }
+    out.push(search);
+    return out;
+  }
+
+  private priceDetails(card: CardInstance, m: MatchResult): HTMLElement {
+    const box = el('div', 'cands pdetails'), v = card.value, line = (t: string | null) => { if (t) box.append(el('p', '', t)); };
+    if (!v) { line(card.valueState === 'failed' ? 'The price lookup failed.' : 'No prices yet.'); return box; }
+    if (v.source && v.asOf) line(`${v.source.split(' (')[0]}, ${v.asOf}`);
+    line(priceBasisText(m.reading, v.finishes, v.preferred && { currency: v.preferred.currency, converted: !!v.preferred.converted }));
+    line(v.preferred && trendText(v.preferred.amount, v.preferred.avg7, v.preferred.currency));
+    if (v.priced < v.plausible) line(`${v.priced} of ${v.plausible} possible versions have a price.`);
+    const conv = v.preferred?.converted;
+    if (conv) line(`≈ No ${v.preferred!.currency === 'EUR' ? 'Cardmarket' : 'TCGplayer'} price for this version; converted from the ${conv.from === 'USD' ? 'TCGplayer $' : 'Cardmarket €'} price at 1 ${conv.from} = ${conv.rate} ${v.preferred!.currency} (${conv.source}, ${conv.date}).`);
+    else if (v.converted) line('≈ Some versions are priced by currency conversion.');
+    // The history belongs to the finish a quote stands for by default.
+    if (m.preferred && v.preferred && (!v.preferred.finish || !v.finishes.length || v.preferred.finish === v.finishes[0])) box.append(priceHistoryBlock(m.preferred.id, this.handlers.priceHistory));
+    return box;
+  }
+
+  private diagnostics(card: CardInstance, shown: CatalogCard | undefined): HTMLElement {
+    const d = card.decision!, c = el('div', 'cands k');
+    if (shown) c.append(el('div', '', shown.id));
+    c.append(el('div', '', `similarity ${d.top!.score.toFixed(3)} · margin ${d.margin.toFixed(3)} (thresholds ${d.thresholds.minScore}/${d.thresholds.minMargin}, ${d.thresholds.calibrated ? 'calibrated' : 'uncalibrated'})`));
+    if (card.quality) c.append(el('div', '', `crop short side ${Math.round(card.quality.shortSide)} px · glare ${(card.quality.glare * 100).toFixed(1)}%`));
+    if (card.ms) c.append(el('div', '', `rectify ${card.ms.rectify.toFixed(0)} ms · embed ${card.ms.embed.toFixed(0)} ms · search ${card.ms.search.toFixed(0)} ms`));
+    return c;
+  }
+
+  /** The one thing to do next. After an answer nothing moves by itself. */
+  private reviewActions(card: CardInstance, s: AppSnapshot, catalog: Catalog, list: Checklist | null, current: FactKey | null, comparing: CatalogCard | null, settled: boolean): HTMLElement {
+    const act = el('div', 'vact');
+    const button = (cls: string, text: string, run: () => void, disabled = false) => {
+      const b = el('button', cls, text);
+      b.disabled = disabled;
+      b.onclick = run;
+      act.append(b);
+    };
+    const { handlers } = this;
+    if (comparing) {
+      button('ghost', 'Not this', () => handlers.compare(null));
+      button('primary', 'This is it', () => { this.cardView.section = null; handlers.choose(card.id, comparing.id, false); });
+      return act;
+    }
+    if (current) {
+      const f = list!.facts.find((x) => x.key === current)!;
+      // A line that was settled without the user goes back to what it was.
+      if (f.state === 'open' || f.answered) button('ghost', 'Not sure, keep it open', () => { this.cardView.focus = null; handlers.answer(card.id, current, KEEP_OPEN); });
+      else button('ghost', 'Leave it as it is', () => { this.cardView.focus = null; this.rerender(); });
+      return act;
+    }
+    if (card.state === 'needs-attention') {
+      // Same pixels and model give the same result: retrying only helps when the run was cut short.
+      if (card.reason === 'timeout' || card.reason === 'error') button('ghost', 'Try again', () => handlers.retry(card.id));
+      button('ghost', 'None of these', () => handlers.chooseNone(card.id));
+      button('ghost', 'Keep it open', () => handlers.skip(card.id));
+      return act;
+    }
+    if (s.page.instances.length === 1) {
+      if (!settled) button('ghost', 'Back to the photo', () => handlers.select(null));
+      else button('primary', card.state === 'back' ? 'Scan next' : 'Save and scan next', () => handlers.nextPage(), s.sessionChanging);
+      return act;
+    }
+    const waiting = (s.check ?? []).map((id) => s.page.instances.find((i) => i.id === id)).filter((i): i is CardInstance => !!i && i.id !== card.id && reviewStatus(i, catalog) === 'ask');
+    const next = waiting.find((i) => i.number > card.number) ?? waiting[0];
+    if (next) button('primary', `Next: card ${next.number}`, () => handlers.select(next.id));
+    else button('primary', 'Back to the page', () => handlers.select(null));
+    return act;
+  }
+
+  /** Full-screen picture of the open card, above everything; it outlives redraws of the screen below. */
+  private renderZoom(s: AppSnapshot, catalog: Catalog, card: CardInstance | undefined) {
+    const saved = s.collection.card, onSaved = (s.overlay === 'collection' || s.overlay === 'batch') && !!saved;
+    const image = onSaved ? saved!.image : s.detail ?? s.bigCrop ?? card?.crop ?? null;
+    const key = !s.zoomed || !image ? '' : onSaved ? `${saved!.pageKey}#${saved!.number}` : card ? card.id : '';
+    if (!key) {
+      if (this.zoom) { this.zoomLayer.textContent = ''; this.zoom = null; }
+      return;
+    }
+    if (this.zoom?.key !== key) {
+      const list = !onSaved && card ? cardChecklist(card, catalog) : null, marks: ZoomMark[] = [];
+      for (const f of list?.facts ?? []) {
+        if (!f.spot) continue;
+        const sure = f.state === 'sure' && f.key === 'code';
+        marks.push({ spot: f.spot, cls: sure ? 'ok mono' : '', html: sure ? `${mark('ok', 17)}<span></span>` : '<span></span>', label: `${f.label}${sure ? ` ${f.text}` : ''}, show it` });
+      }
+      const m = card?.decision?.kind === 'matched' ? displayCard(card.decision, catalog) : undefined;
+      const view = new ZoomView(m?.name ?? 'the card', marks, { close: ICONS.x, plus: ICONS.plus, minus: ICONS.minus }, () => this.handlers.zoom(false));
+      const texts = (list?.facts ?? []).filter((f) => f.spot).map((f) => (f.state === 'sure' && f.key === 'code' ? f.text : f.label));
+      view.element.querySelectorAll('.zmark span').forEach((t, i) => { t.textContent = texts[i]; });
+      this.zoomLayer.replaceChildren(view.element);
+      this.zoom = { key, view, image: null };
+      view.element.focus({ preventScroll: true });
+    }
+    const z = this.zoom!;
+    if (z.image !== image) { z.image = image; z.view.picture(image!); z.view.layout(); }
+  }
+
+  /** The window changed its size. */
+  resized() {
+    this.zoom?.view.layout();
+  }
+
   private hint(card: CardInstance, catalog: Catalog): string {
-    if (card.state === 'skipped') return 'Left for later. It is not counted as a recognized card; pick the right card below at any time.';
+    if (card.state === 'skipped') return card.userChoice ? 'Saved as a card that is not in the catalog. You can still pick one below.' : 'Saved as an open card. You can pick the right one below, now or later in the collection.';
     const d = card.decision;
     switch (card.reason) {
-      case 'glare': return 'Glare covers part of the card, so no match was accepted. Tilt the page away from the light and scan again, or pick the card below.';
-      case 'move-closer': return 'The card is small in the image. Move closer and scan again, or pick the card below.';
-      case 'not-found': return 'No catalog card was similar enough. Pick it below or search for it.';
+      case 'glare': return 'Glare covers part of the card. Scan it again away from the light, or pick the card below.';
+      case 'move-closer': return 'The card is small in the photo. Scan it again from closer, or pick the card below.';
+      case 'not-found': return 'No card in the catalog is similar enough. Pick it below or search for it.';
       case 'match-unclear': {
         const a = d?.top ? catalog.get(d.top.identity) : undefined, b = d?.competitor ? catalog.get(d.competitor.identity) : undefined;
-        return `Two cards are about equally similar${a && b ? `: ${a.name} (${a.cardId}) and ${b.name} (${b.cardId})` : ''}. Pick the right one below.`;
+        return `Two cards look about the same${a && b ? `: ${a.name} and ${b.name}` : ''}. Pick the right one below.`;
       }
-      case 'timeout': return 'Checking this card took too long, so it was stopped. The other cards were not held up.';
+      case 'timeout': return 'Checking this card took too long, so it was stopped.';
       default: return 'Something went wrong while checking this card.';
     }
   }
 
+  /** A photo of several cards: all of them with their state, and how many need the user. */
   private reviewPage(s: AppSnapshot, catalog: Catalog): HTMLElement {
     this.build++;
-    const page = s.page;
-    const wrap = el('div', 'review');
-    const rh = el('div', 'rh');
-    const back = el('button', 'back');
-    back.innerHTML = ICONS.back + ' Captured image';
-    back.onclick = () => this.handlers.closeOverlay();
-    const c = pageCounts(page);
-    const complete = page.status === 'settled';
-    rh.append(back, el('h2', 'title', `Page ${page.pageNumber}`), el('div', 'sub', `${complete ? '' : 'Partial · '}${plural(c.found, 'card')} found · ${this.counts(page)}${page.overLimit ? ` · ${page.overLimit} over the limit` : ''}`));
-    wrap.append(rh);
-    // Totals keep confirmed values, provisional ranges and unpriced cards apart.
-    let confirmed = 0, confirmedN = 0, provHigh = 0, provOpen = false, provN = 0, unpriced = 0, loading = false, currency = 'USD';
-    for (const i of page.instances) {
-      if (i.state !== 'confirmed') continue;
-      if (i.valueState === 'loading') { loading = true; continue; }
-      const v = i.value;
-      if (!v || v.status === 'unknown') { unpriced++; continue; }
-      currency = v.currency ?? currency;
-      const m = i.decision as MatchResult;
-      if (!v.cue && !v.rangeIncomplete && !languageMatters(m.languageAssumed, v) && v.preferred && !v.preferred.high) { confirmed += v.preferred.amount; confirmedN++; }
-      else { provN++; if (v.high === null) provOpen = true; else provHigh += Math.max(v.high, v.potential?.amount ?? 0, v.preferred?.high ?? 0); if (!v.preferred && !v.likely) unpriced++; }
-    }
-    const tot = el('div', 'tot');
-    const cell = (label: string, value: string) => { const d = el('div'); d.append(el('div', 'k', label), el('div', 'tv', value)); return d; };
-    tot.append(
-      cell('Value', confirmedN ? formatMoney(confirmed, currency) : '—'),
-      cell('Still to check', provN ? `up to ${provOpen ? '?' : formatMoney(provHigh, currency)}` : '—'),
-      cell('No price', loading ? '…' : String(unpriced)),
-    );
-    wrap.append(tot);
+    const page = s.page, cards = page.instances, wrap = el('div', 'review');
+    const states = cards.map((i) => reviewStatus(i, catalog)), count = (k: ReviewStatus) => states.filter((x) => x === k).length;
+    const asked = count('ask'), kept = count('kept'), working = count('working');
+    wrap.append(this.reviewHead(this.captureName(s), `${plural(cards.length, 'card')} in one photo${page.overLimit ? ` · ${page.overLimit} more not read` : ''}`,
+      'Close, back to the photo', () => this.handlers.closeOverlay(), asked > 0, s.sessionChanging));
+
+    let sum = 0, priced = 0, unpriced = 0, currency = '';
+    cards.forEach((card, n) => {
+      const list = states[n] === 'done' ? cardChecklist(card, catalog) : null;
+      if (!list || !card.quotes) return;
+      if (list.low === null) { unpriced++; return; }
+      sum += list.low; priced++; currency = list.currency!;
+    });
+    const total = el('div', 'ptotal', [priced ? formatMoney(sum, currency) : '', asked + kept ? `${asked + kept} open` : ''].filter(Boolean).join(' + ') || 'No price yet');
+    if (unpriced) total.append(el('small', '', `${unpriced} without a price`));
+    const [kind, text] = working ? ['wait', `Checking ${plural(working, 'more card')}`] as const
+      : asked ? ['ask', asked === 1 ? '1 card needs you' : `${asked} cards need you`] as const
+        : kept ? ['ask', kept === 1 ? '1 card stays open' : `${kept} cards stay open`] as const : ['ok', 'All set. Nothing to do'] as const;
+    const banner = el('div', `banner ${kind}`);
+    banner.setAttribute('role', 'status');
+    if (kind === 'wait') banner.append(el('span', 'spin')); else banner.innerHTML = mark(kind, 20);
+    banner.append(el('span', '', text));
+    wrap.append(total, banner);
+
     const grid = el('div', 'sheetgrid');
-    for (const i of page.instances) {
-      const tile = el('button', 'tile');
-      tile.append(i.crop ? cropCanvas(i.crop, 110, 154) : el('div', 'ph'));
-      const m = i.decision?.kind === 'matched' ? i.decision : null;
-      const shown = m ? displayCard(m, catalog) : undefined;
-      tile.append(el('div', 'tn', `${i.number} · ${shown?.name ?? (i.state === 'needs-attention' ? REASON[i.reason ?? 'error'] : i.state === 'skipped' ? 'Decided later' : i.state === 'back' ? 'Card back' : 'Checking')}`));
-      const v = i.value;
-      const line = i.state !== 'confirmed' ? stateLabel(i)
-        : i.valueState === 'loading' ? 'Loading price'
-          : !v ? 'Value unknown'
-            : v.cue?.kind === 'check-variant' ? `Check variant · up to ${formatMoney(v.cue.amount, v.currency ?? 'USD')}`
-              : v.rangeIncomplete ? `Incomplete · ${formatRange(v)}`
-                : v.preferred ? formatQuote(v.preferred) : 'Value unknown';
-      const k = el('div', 'k', line);
-      k.style.marginTop = '2px';
-      tile.append(k);
-      tile.onclick = () => this.handlers.select(i.id);
+    cards.forEach((card, n) => {
+      const state = states[n], list = cardChecklist(card, catalog), m = card.decision?.kind === 'matched' ? card.decision : null;
+      const name = (m && displayCard(m, catalog)?.name) ?? (card.state === 'back' ? 'Card back' : 'Not identified');
+      const price = state === 'back' ? 'Back' : state === 'working' ? 'Checking' : !list ? (state === 'ask' ? 'Which card?' : card.userChoice ? 'Not in catalog' : 'Kept open')
+        : !card.quotes ? (card.valueState === 'failed' ? 'No price' : '…') : list.low === null ? 'No price' : this.rangeText(list);
+      const tile = el('button', `tile ${state}`);
+      tile.setAttribute('aria-label', `Card ${card.number}, ${name}, ${price}, ${stateLabel(card, catalog)}`);
+      const pic = el('span', 'tpic');
+      pic.append(card.crop ? cropCanvas(card.crop, 130, 158) : el('div', 'ph'), el('span', 'tnum', String(card.number)));
+      if (state !== 'working') pic.insertAdjacentHTML('beforeend', `<span class="tmark">${mark(state === 'done' ? 'ok' : state === 'back' ? 'none' : 'ask', 19)}</span>`);
+      tile.append(pic, el('span', 'tprice', price));
+      tile.onclick = () => this.handlers.select(card.id);
       grid.append(tile);
-    }
+    });
     wrap.append(grid);
-    const rf = el('div', 'rf');
-    const again = el('button', 'ghost', 'Scan again');
-    again.disabled = s.sessionChanging;
-    again.onclick = () => this.handlers.rescan();
+
+    const foot = el('div', 'vact');
+    const button = (cls: string, label: string, run: () => void, disabled: boolean) => { const b = el('button', cls, label); b.disabled = disabled; b.onclick = run; foot.append(b); };
+    const busy = s.sessionChanging || page.status === 'detecting';
     // Saving and moving on are one step: the page is saved (idempotently) before the next one starts.
-    const next = el('button', 'primary', 'Save & next');
-    next.disabled = s.sessionChanging || page.status === 'detecting';
-    next.onclick = () => this.handlers.nextPage();
-    rf.append(again, next);
-    wrap.append(rf);
+    if (asked && !working) {
+      button('ghost slim', 'Later', () => this.handlers.nextPage(), busy);
+      button('primary attn', `Check ${plural(asked, 'card')}`, () => this.handlers.startCheck(), false);
+    } else {
+      button('ghost slim', 'Scan again', () => this.handlers.rescan(), busy);
+      button('primary', 'Scan next page', () => this.handlers.nextPage(), busy);
+    }
+    wrap.append(foot);
     return wrap;
   }
 }

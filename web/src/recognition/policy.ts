@@ -289,7 +289,7 @@ export async function readMarks(marks: readonly CardMark[], read: (mark: CardMar
 
 /** What a reading says about the physical card whatever its printing: it stays when another version is chosen. */
 export function lastingReading(reading: PrintingReading | undefined): PrintingReading | undefined {
-  return reading && (reading.edition || typeof reading.reverse === 'boolean') ? { ...reading, code: null, number: undefined } : undefined;
+  return reading && (reading.edition || typeof reading.reverse === 'boolean') ? { ...reading, code: null, line: undefined, number: undefined } : undefined;
 }
 
 /**

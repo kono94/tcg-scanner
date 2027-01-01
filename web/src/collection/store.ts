@@ -8,7 +8,7 @@ import type { Holding } from '../prices/history';
 import type { PrintingReading } from '../recognition/printing';
 import type { PriceService } from '../prices/service';
 import { deletePageCrops, encodeBitmap, putCrops } from './crops';
-import type { PageState } from '../session/page';
+import { reviewStatus, type PageState } from '../session/page';
 
 export interface SavedValue {
   currency: string;
@@ -85,6 +85,8 @@ export interface SavedPage {
   revision: number;
   savedAt: string;
   partial: boolean;
+  /** One card scanned on its own: shown as a card of the binder, and it takes no page number. */
+  single?: boolean;
   cards: SavedCard[];
   /** Pages scanned in batch mode belong to one batch (review at the end). */
   batchId?: string;
@@ -230,7 +232,17 @@ export function currentSession(now = Date.now()): string {
 export function nextCaptureNumber(id = activeScanSession()?.id): number {
   if (!id) return 1;
   return Math.max(loadScanSessions().find((s) => s.id === id)?.nextCapture ?? 1,
-    ...loadPages().filter((p) => p.sessionId === id).map((p) => p.pageNumber + 1));
+    ...loadPages().filter((p) => p.sessionId === id && !p.single).map((p) => p.pageNumber + 1));
+}
+
+/** A scan of one card. Scans without the mark count as single by their one card, unless a batch made them. */
+export function isSingle(p: SavedPage): boolean {
+  return p.single ?? (!p.batchId && p.cards.length === 1);
+}
+
+/** Position in the binder of a page's first card: cards count in the order they were saved. */
+export function cardNumber(pages: readonly SavedPage[], page: SavedPage): number {
+  return 1 + pages.filter((p) => p.sessionId === page.sessionId && p.key !== page.key && p.savedAt < page.savedAt).reduce((n, p) => n + p.cards.length, 0);
 }
 
 export function loadPages(): SavedPage[] {
@@ -277,7 +289,7 @@ export function writePage(page: SavedPage): boolean {
   if (!write(PAGES, pages)) return false;
   const records = sessionRecords();
   const session = records.sessions.find((s) => s.id === page.sessionId);
-  if (session) { session.nextCapture = Math.max(session.nextCapture, page.pageNumber + 1); write(SESSIONS, records); }
+  if (session && !page.single) { session.nextCapture = Math.max(session.nextCapture, page.pageNumber + 1); write(SESSIONS, records); }
   return true;
 }
 
@@ -328,7 +340,7 @@ export function matchFields(m: MatchResult | null, v: ValueSummary | null, catal
 
 /** A saved card the user still has to look at: unresolved, or matched with a pricier variant possible. */
 export function savedNeedsUser(c: SavedCard): boolean {
-  return !c.checkedByUser && (c.state === 'needs-attention' || (c.state === 'confirmed' && (!!c.checkVariant || !!savedValue(c)?.potentialMatters)));
+  return !c.checkedByUser && (c.state === 'needs-attention' || (c.state === 'confirmed' && (!!c.checkVariant || !!savedValue(c)?.potentialMatters || !!savedValue(c)?.drop)));
 }
 
 /** What a saved card could be worth: its potential price, else its value; -1 when unknown. */
@@ -378,7 +390,7 @@ export async function savePage(page: PageState, catalog: Catalog, displayCrop?: 
     }
     const m: MatchResult | null = i.decision?.kind === 'matched' && i.state === 'confirmed' ? i.decision : null;
     cards.push({
-      number: i.number, ...matchFields(m, i.value, catalog), state: i.state, checkedByUser: !!i.userChoice?.identity,
+      number: i.number, ...matchFields(m, i.value, catalog), state: i.state, checkedByUser: !!i.userChoice?.identity && reviewStatus(i, catalog) === 'done',
       thumb: await thumbnail(i.crop),
       hasCrop,
     });
@@ -386,6 +398,7 @@ export async function savePage(page: PageState, catalog: Catalog, displayCrop?: 
   const saved: SavedPage = {
     key, sessionId, pageNumber, revision: page.revision, savedAt: previous?.savedAt ?? new Date().toISOString(),
     partial: page.instances.some((i) => i.state !== 'confirmed' && i.state !== 'back') || page.overLimit > 0, cards,
+    single: page.instances.length === 1 && !page.overLimit,
   };
   return writePage(saved);
 }
@@ -475,7 +488,8 @@ export function savedValue(c: SavedCard): SavedValue | null {
 /** The amount a card adds to the confirmed value; null while its version or price is open. */
 function confirmedAmount(c: SavedCard): number | null {
   const v = c.identity ? savedValue(c) : null;
-  return v && !v.cue && !v.upTo && !languageMatters(c.languageAssumed, v) ? v.preferred : null;
+  // Versions that hardly differ in price count with the cheapest one.
+  return v && !v.cue && !v.upTo && !languageMatters(c.languageAssumed, v) ? v.preferred ?? v.cheapest ?? null : null;
 }
 
 /** The cards behind the confirmed value of `totals`, one entry per physical card. */
