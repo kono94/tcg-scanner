@@ -7,7 +7,7 @@ import { boxCorners } from '../src/vision/quad';
 import { Catalog, type CatalogCard } from '../src/recognition/catalog';
 import { needsUserFirst, type SavedCard, type SavedPage } from '../src/collection/store';
 import { applyPrinting, closeUpTarget, decideMatch, printingCodes } from '../src/recognition/policy';
-import { combineReadings, ctcScore, printedForms, printingKey, readPrinting, ROWS, type PrintingReading, type Strip } from '../src/recognition/printing';
+import { combineReadings, ctcScore, printedForms, printingKey, readPrinting, ROWS, ROWS_TOP, stripTensor, ZONE, type Place, type PrintingReading, type Strip } from '../src/recognition/printing';
 import { summarizeValue, type Quote } from '../src/recognition/value';
 
 const CHARS = ['', ...'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. abcdefghijklmnopqrstuvwxyz'];
@@ -22,8 +22,8 @@ function strip(text: string, strength = 12): Strip {
   return { data, steps, classes };
 }
 /** A card whose code and edition stand in the given rows. */
-const printed = (code: [number, string] | null, edition: [number, string] | null) => async (column: 'code' | 'edition', rows: number[]) =>
-  rows.map((r) => { const line = column === 'code' ? code : edition; return strip(line && Math.abs(line[0] - r) <= 1 ? line[1] : ''); });
+const printed = (code: [number, string] | null, edition: [number, string] | null) => async (places: Place[]) =>
+  places.map((p) => { const line = p.x > 300 ? code : edition, r = (p.y - ROWS_TOP) / 10; return strip(line && Math.abs(line[0] - r) <= 1 ? line[1] : ''); });
 const read = (code: [number, string] | null, edition: [number, string] | null, codes = ['STON-EN014', 'DPKB-EN020', 'SDK-001']) => readPrinting(printed(code, edition), CHARS, codes);
 
 describe('printing reader', () => {
@@ -59,6 +59,27 @@ describe('printing reader', () => {
     expect((await read([ROWS - 1, 'STON-DE014'], null)).edition).toBeNull();
     expect((await read(null, null)).edition).toBeNull(); // nothing readable at all
     expect((await read([5, 'STON-DE014'], [14, '1. Auflage'])).edition).toBeNull(); // far from the code: effect text can look like it
+  });
+
+  it('takes a readable code outside its usual place, and the edition on the slanted line beside it', async () => {
+    // The code stands 70 px above the usual rows; the card is tilted, so the edition stands lower.
+    expect(await read([-7, 'SDK-G001'], [-1, '1. Auflage'])).toMatchObject({ code: 'SDK-G001', language: 'de', edition: '1st Edition', line: expect.closeTo((766 + 20) / 1257, 2), editionLine: expect.closeTo((826 + 20) / 1257, 2) });
+    expect((await read([-7, 'SDK-G001'], null)).edition).toBeNull(); // nothing seen on a card with wrong corners proves nothing
+    expect((await read([-7, 'SDK-G001'], [8, '1. Auflage'])).edition).toBeNull(); // too steep: not its line
+    expect((await read([-7, 'RA01-DE033'], null)).code).toBeNull(); // another card's code
+    // One strip that fits does not count against others that show a complete different code.
+    const mixed = (other: string) => readPrinting(async (places) => places.map((p) => strip(p.x < 300 || p.y > 780 ? '' : p.y === 770 && p.slope > 0 ? 'SDK-001' : p.y > 720 ? other : '')), CHARS, ['SDK-001']);
+    expect((await mixed('SDK-007')).code).toBeNull();
+    expect((await mixed('')).code).toBe('SDK-001');
+  });
+
+  it('follows a slanted line', () => {
+    // Brightness falls with the distance to a line of slope 0.07 through the middle of the strip.
+    const data = new Uint8Array(ZONE.width * ZONE.height * 3), x0 = 560 - ZONE.x, y0 = 100;
+    for (let y = 0; y < ZONE.height; y++) for (let x = 0; x < ZONE.width; x++) data.fill(Math.max(0, 250 - 10 * Math.abs(y - (y0 + 19.5 + 0.07 * (x - x0 - 169.5)))), (y * ZONE.width + x) * 3, (y * ZONE.width + x) * 3 + 3);
+    const middle = (slope: number) => { const t = stripTensor({ width: ZONE.width, height: ZONE.height, data }, [{ x: 560, y: ZONE.y + y0, slope }]); return [5, 200, 400].map((x) => (t[24 * 408 + x] + 1) * 127.5); };
+    middle(0.07).forEach((v) => expect(v).toBeGreaterThan(235));
+    expect(Math.min(...middle(0))).toBeLessThan(160);
   });
 
   it('leaves a code open that no known printing explains', async () => {

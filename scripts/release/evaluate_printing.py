@@ -87,6 +87,8 @@ def main():
                         'wrong': sum(read(r) not in (None, truth(r)) for r in labelled), 'open': sum(read(r) is None for r in labelled)}
     traps = [r for r in rows if r['trap']]
     report['trap'] = {'cards': len(traps), 'accepted': sum(r['trap']['key'] is not None for r in traps)}
+    wide = [r for r in rows if r['read'].get('wide')]
+    report['wide'] = {'read': len(wide), 'traps_accepted': sum(bool(r['trap']['key'] and r['trap'].get('wide')) for r in traps)}
     report['strips_per_card'] = round(sum(r['strips'] for r in rows) / len(rows), 1)
     report['median_seconds'] = round(sorted(r['seconds'] for r in rows)[len(rows) // 2], 2)
     print(json.dumps(report, indent=1))

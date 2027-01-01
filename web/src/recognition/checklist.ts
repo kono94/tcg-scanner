@@ -76,7 +76,7 @@ const RARITY_LOOK: Record<string, string> = {
 const spotOf = (card: { width: number; height: number }, r: Spot): Spot => ({ x: r.x / card.width, y: r.y / card.height, width: r.width / card.width, height: r.height / card.height });
 /** Yu-Gi-Oh!: below the picture, edition on the left and set code on the right. */
 /** Code and edition of a Yu-Gi-Oh! card stand on one line; the outline may include a sleeve, so the line that was read decides. */
-const yugiohSpots = (line = 0.709): { code: Spot; edition: Spot } => ({ code: { x: 0.665, y: line - 0.025, width: 0.27, height: 0.05 }, edition: { x: 0.04, y: line - 0.0265, width: 0.36, height: 0.053 } });
+const yugiohSpots = (line = 0.709, editionLine = line): { code: Spot; edition: Spot } => ({ code: { x: 0.665, y: line - 0.025, width: 0.27, height: 0.05 }, edition: { x: 0.04, y: editionLine - 0.0265, width: 0.36, height: 0.053 } });
 
 const valueOf: Record<FactKey, (o: Option) => string | null> = {
   code: (o) => o.card.cardId,
@@ -266,7 +266,7 @@ export function checklist(found: MatchResult, answers: Answers, quotes: Quotes |
       return { label: 'Rarity', state, text: state === 'open' ? 'Still open' : value ?? 'Not known', note: only ? 'only one in this set' : note, question: 'Which rarity is it?', spot: null };
     }
     const stamp = !yugioh ? card?.stamp : undefined;
-    const spot = yugioh ? yugiohSpots(reading?.line).edition : stamp ? spotOf(STAMP_CARD, stampRegion(stamp)) : null;
+    const spot = yugioh ? yugiohSpots(reading?.line, reading?.editionLine).edition : stamp ? spotOf(STAMP_CARD, stampRegion(stamp)) : null;
     const all = distinct(optionsFor(found, { ...answers, edition: undefined }, prices, catalog, false), 'edition');
     const line = { label: yugioh || (all.length > 0 && all.every((f) => /^(1st|Unlimited|Limited)/.test(f))) ? 'Edition' : 'Version', question: editionQuestion(all), spot };
     if (state === 'open') return { ...line, state, text: 'Still open', note };

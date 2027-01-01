@@ -11,7 +11,7 @@ import { NUMBER_CARD, NUMBER_INPUT, NUMBER_REGION, numberTensor, readNumber } fr
 import { PATTERN_CARD, PATTERN_INPUT, patternTensor, reverseFromPattern } from '../recognition/foil-pattern';
 import { LOGO_INPUT, LOGO_REGION, logoTensor, reverseFromLogo } from '../recognition/set-logo';
 import { STAMP_CARD, stampReader, stampRegion } from '../recognition/stamp';
-import { CARD, combineReadings, INPUT, readPrinting, rowLine, stripTensor, ZONE, type PrintingReading, type Strip } from '../recognition/printing';
+import { CARD, combineReadings, INPUT, readPrinting, stripTensor, ZONE, type PrintingReading, type Strip } from '../recognition/printing';
 import type { BundleManifest, FromWorker, Provider, Quality, ToWorker } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -368,7 +368,8 @@ async function readZone(msg: Extract<ToWorker, { type: 'read-printing' }>) {
     }
   } else if ('zone' in source) {
     zoneCtx = context(zoneCtx, ZONE.width, ZONE.height);
-    zoneCtx.drawImage(source.zone, 0, 0);
+    zoneCtx.fillRect(0, 0, ZONE.width, ZONE.height);
+    zoneCtx.drawImage(source.zone, 0, ZONE.height - source.zone.height); // a strip of an earlier version holds only the lower part
     source.zone.close();
     reading = await readPixels(rgbFromRGBA(zoneCtx.getImageData(0, 0, ZONE.width, ZONE.height).data, ZONE.width, ZONE.height), msg.codes);
   } else {
@@ -420,10 +421,8 @@ async function readMark(msg: Extract<ToWorker, { type: 'read-mark' }>) {
   post({ type: 'printing-read', requestId: msg.requestId, reading, ms });
 }
 
-async function readPixels(zone: RGBImage, codes: string[]): Promise<PrintingReading> {
-  const { code, language, edition, row } = await readPrinting((column, rows) => runTextModel(stripTensor(zone, column, rows), rows.length, INPUT), manifest!.printing!.characters, codes);
-  return { code, language, edition, ...(code ? { line: rowLine(row) } : {}) };
-}
+const readPixels = (zone: RGBImage, codes: string[]): Promise<PrintingReading> =>
+  readPrinting((places) => runTextModel(stripTensor(zone, places), places.length, INPUT), manifest!.printing!.characters, codes);
 
 /** Log probabilities of `count` strips. */
 async function runTextModel(strips: Float32Array, count: number, size: { width: number; height: number }): Promise<Strip[]> {

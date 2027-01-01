@@ -17,26 +17,34 @@ PaddleOCR with text detection/oriented regions is a sensible backend to benchmar
 
 ## Yu-Gi-Oh! printing reader (implemented)
 
-`training/recognition/printing.py` defines the contract `yugioh-printing-v1`; `web/src/recognition/printing.ts` is
+`training/recognition/printing.py` defines the contract `yugioh-printing-v2`; `web/src/recognition/printing.ts` is
 the browser version. It runs after the artwork match and only answers which known printing this is:
 
 1. The strip between artwork and text box is cut from the full-resolution image. Its position is a search
-   hint: 18 overlapping lines are tried, not one fixed place.
+   hint: 18 overlapping lines are tried, not one fixed place. Without a code there, the card is searched from the lower part of
+   the artwork down to the text box with slanted lines: a readable code counts wherever it stands, for example on a tilted
+   card or with wrong corners. More lines must then show it than a complete different code: a line that cuts a code in half can
+   fit another.
 2. A small text recognizer (PP-OCRv6) scores every way the matched artworks' set codes are printed (English,
    German and the older region letters), and also reads freely.
 3. A code counts only with a clear lead over the next printing, and only when the free reading is not much
    better. Otherwise the code stays open; the nearest code is never assigned.
 4. "1st Edition" and "Limited" count beside the code only. "Unlimited" (nothing printed) needs a readable code, away from the
-   strip's edge, and no trace of an edition on any line.
+   strip's edge, and no trace of an edition on any line. For a code outside the usual place the edition is looked for on a slanted
+   line beside it, and a missing one stays open.
 5. A close-up photo is read with the card's corners found at several sizes. The code must be readable, otherwise the photo changes
    nothing; the edition needs two readings that agree.
 
-Evidence (2026-12-30, 32 phone captures of 4-pocket pages, one person's cards, labels read by AI from the crops):
-Python reads 91 of 103 set codes and 91 of 107 editions, the rest stay open, none is wrong; with the true printing removed
+Evidence (2027-01-01, 32 phone captures of 4-pocket pages, one person's cards, labels read by AI from the crops):
+Python reads 92 of 103 set codes and 89 of 107 editions, the rest stay open, none is wrong; with the true printing removed
 from the candidates, 0 of 103 are accepted. Rules were adjusted after looking at all of these cards, so this is
 development evidence, not an independent accuracy. With corners shifted by up to 5 %, 0 of 206 codes were wrong, but single edition readings were
 wrong in 3 of about 210 before the present limits. Averaging several blurred images did not help; keeping
 the best single reading did.
+
+Single cards held in the hand, tilted under the phone's light (21 views of 2027-01-01, one person, no labels; checked by eye):
+Python reads 15 codes, 5 of them only by the search outside the usual place; the browser reads 14. The others are blurred, dark or
+badly outlined, or a borderline case that depends on a few pixels of the corners. The search was developed on these views.
 
 Merging images, other card layouts, 9-pocket pages and cards in other languages are untested or unsupported.
 
