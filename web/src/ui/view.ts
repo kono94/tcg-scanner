@@ -21,7 +21,7 @@ import type { Settings } from './settings';
 import { cardNumber, holdings, isSingle, needsUserFirst, potentialAmount, pricedId, savedFinish, savedNeedsUser, savedValue, scanAmountIn, totals, type SavedCard, type SavedPage, type ScanSession, type Totals } from '../collection/store';
 import type { BatchStatus } from '../batch/session';
 import { confirmDialog, promptDialog } from './dialog';
-import { ZoomView, type ZoomMark } from './zoom';
+import { surroundings, ZoomView, type ZoomMark } from './zoom';
 import type { InstallHint } from './install';
 
 export interface AppSnapshot {
@@ -115,6 +115,8 @@ export interface CollectionState {
 export interface Handlers {
   primary(): void;
   rescan(): void;
+  /** Throw the capture away without saving it. */
+  drop(): void;
   /** Batch auto scanning: a manual capture now (bypasses the dwell, not the checks). */
   captureNow(): void;
   settings(): void;
@@ -141,6 +143,8 @@ export interface Handlers {
   openSaved(key: string | null): void;
   deleteSaved(key: string): void;
   deleteSavedCard(key: string, number: number): void;
+  /** Turn a saved page into single cards of the binder. */
+  splitSaved(key: string): void;
   openSavedCard(key: string, number: number | null): void;
   savedPick(identity: string | null): void;
   savedSearch(query: string): void;
@@ -304,6 +308,7 @@ const ICONS = {
   trend: icon('<path d="M2.5 13.5 7 8.5l3 2.8 5.5-6.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>', 14),
   stack: icon('<rect x="3" y="5" width="9" height="11" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 2.5h7.5a1 1 0 0 1 1 1V13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>'),
   shutter: icon('<circle cx="9" cy="9" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="9" cy="9" r="3.6" fill="currentColor"/>'),
+  trash: icon('<path d="M3 5h12M7 5V3h4v2M4.5 5l.7 10h7.6l.7-10M7.5 8v4.5M10.5 8v4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'),
   rescan: icon('<path d="M3.5 9a5.5 5.5 0 1 0 1.7-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M3.5 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'),
   expand: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   shrink: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -1404,6 +1409,16 @@ export class View {
       }
       wrap.append(list);
       wrap.append(el('p', 'note', 'Tap a card to check it. Swipe left to delete.'));
+      if (open.cards.length) {
+        const waiting = open.cards.some((c) => c.state === 'queued');
+        const split = el('button', 'ghost split', 'Split into single cards');
+        split.disabled = waiting;
+        split.onclick = async () => {
+          if (await confirmDialog({ title: `Split page ${open.pageNumber}?`, message: `Its ${plural(open.cards.length, 'card')} become single cards of ${binderName(open.sessionId)}. Values and your answers stay. This cannot be undone.`, confirm: 'Split' })) this.handlers.splitSaved(open.key);
+        };
+        wrap.append(split);
+        if (waiting) wrap.append(el('p', 'note', 'Possible once every card of the page is checked.'));
+      }
       const del = el('button', 'linkbtn', 'Delete this page');
       del.onclick = async () => {
         if (await confirmDialog({ title: `Delete page ${open.pageNumber}?`, message: `Its ${plural(open.cards.length, 'card')} are removed from the collection.`, confirm: 'Delete page', danger: true })) this.handlers.deleteSaved(open.key);
@@ -1906,9 +1921,9 @@ export class View {
     return c;
   }
 
-  /** Header of the review screens: X at the left, what is shown in the middle, scan again at the right. */
-  private reviewHead(title: string, sub: string, close: string, onClose: () => void, rescan: boolean, disabled = false): HTMLElement {
-    const head = el('div', 'vhead');
+  /** Header of the review screens: X at the left, what is shown in the middle, scan again and drop at the right. */
+  private reviewHead(title: string, sub: string, close: string, onClose: () => void, rescan: boolean, drop: boolean, disabled = false): HTMLElement {
+    const head = el('div', `vhead${drop ? ' two' : ''}`), side = el('div', 'vside');
     const x = el('button', 'vbtn');
     x.innerHTML = ICONS.x;
     x.setAttribute('aria-label', close);
@@ -1916,15 +1931,23 @@ export class View {
     const name = el('div', 'vtitle');
     name.append(el('b', '', title), el('small', '', sub));
     head.append(x, name);
-    if (!rescan) head.append(el('span', 'vbtn'));
-    else {
+    if (rescan) {
       const again = el('button', 'vbtn');
       again.innerHTML = ICONS.rescan;
       again.setAttribute('aria-label', 'Scan again');
       again.disabled = disabled;
       again.onclick = () => this.handlers.rescan();
-      head.append(again);
+      side.append(again);
     }
+    if (drop) {
+      const bin = el('button', 'vbtn');
+      bin.innerHTML = ICONS.trash;
+      bin.setAttribute('aria-label', 'Drop this scan');
+      bin.disabled = disabled;
+      bin.onclick = () => this.handlers.drop();
+      side.append(bin);
+    }
+    head.append(side);
     return head;
   }
 
@@ -1962,7 +1985,7 @@ export class View {
     const title = single ? this.captureName(s) : `Card ${card.number} of ${page.instances.length}`;
     wrap.setAttribute('aria-label', title);
     wrap.append(this.reviewHead(title, single ? s.scanSession?.name ?? '' : this.captureName(s), single ? 'Close' : 'Close, back to the page',
-      () => this.handlers.select(null), single, s.sessionChanging));
+      () => this.handlers.select(null), single, single, s.sessionChanging));
     if (s.check && s.check.length > 1) wrap.append(this.jumpRow(s, catalog, card.id));
 
     const body = el('div', 'vbody');
@@ -2098,7 +2121,7 @@ export class View {
   }
 
   private factLine(f: Fact, list: Checklist, image: ImageBitmap | null, language: string | null): HTMLElement {
-    const picture = f.spot && f.state === 'sure' && f.key === 'code' && !f.answered && image ? spotCanvas(image, f.spot, 'snip') : null;
+    const picture = f.spot && f.state === 'sure' && f.key === 'code' && !f.answered && image ? spotCanvas(image, surroundings(f.spot, 1.2, 0.38), 'snip') : null;
     const change = f.choices.length > 1;
     const row = el(picture || change ? 'button' : 'div', `fact ${f.state} f-${f.key}`);
     row.innerHTML = mark(f.state === 'sure' ? 'ok' : f.state === 'open' ? 'ask' : f.state === 'assumed' ? 'assumed' : 'none');
@@ -2127,7 +2150,7 @@ export class View {
     q.append(el('span', '', f.question));
     box.append(q);
     if (f.spot && image) {
-      const look = this.scanButton(spotCanvas(image, f.spot, f.spot.width > f.spot.height * 2 ? 'wide' : ''));
+      const look = this.scanButton(spotCanvas(image, surroundings(f.spot, f.spot.width > 0.2 ? 1.5 : 2.5, 0.5)));
       look.classList.add('spot');
       look.setAttribute('aria-label', 'This spot on your scan, enlarge');
       box.append(look);
@@ -2325,7 +2348,7 @@ export class View {
     const states = cards.map((i) => reviewStatus(i, catalog)), count = (k: ReviewStatus) => states.filter((x) => x === k).length;
     const asked = count('ask'), kept = count('kept'), working = count('working');
     wrap.append(this.reviewHead(this.captureName(s), `${plural(cards.length, 'card')} in one photo${page.overLimit ? ` · ${page.overLimit} more not read` : ''}`,
-      'Close, back to the photo', () => this.handlers.closeOverlay(), asked > 0, s.sessionChanging));
+      'Close, back to the photo', () => this.handlers.closeOverlay(), asked > 0, true, s.sessionChanging));
 
     let sum = 0, priced = 0, unpriced = 0, currency = '';
     cards.forEach((card, n) => {

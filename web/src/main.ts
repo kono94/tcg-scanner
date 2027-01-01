@@ -4,7 +4,7 @@ import { installCrashTrace, trace } from './debug';
 import { sendCollectionFeedback, sendFeedback, uploadCapture } from './feedback';
 import { getCrops } from './collection/crops';
 import { exportCollection, exportFileName, importCollection, parseCollection } from './collection/transfer';
-import { activeScanSession, currentSession, deletePage, deleteSavedCard, deleteScanSession, finishScanSession, loadPages, loadScanSessions, matchFields, needsUserFirst, nextCaptureNumber, renameScanSession, resumeScanSession, savePage, startScanSession, updateSavedCard, withCurrentPrices } from './collection/store';
+import { activeScanSession, currentSession, deletePage, deleteSavedCard, deleteScanSession, finishScanSession, loadPages, loadScanSessions, matchFields, needsUserFirst, nextCaptureNumber, renameScanSession, resumeScanSession, savePage, splitPage, startScanSession, updateSavedCard, withCurrentPrices } from './collection/store';
 import { BatchSession } from './batch/session';
 import { browserBatchStore } from './batch/storage';
 import { listMockVideos, openCamera, openVideoMock, photoBitmap, takePhoto, type CameraHandle, type MockVideo } from './camera/source';
@@ -226,6 +226,13 @@ export class App {
     view.handlers = {
       primary: () => this.primary(),
       rescan: () => { if (!this.sessionChanging && !this.saving) this.rescan(); },
+      drop: () => {
+        if (this.sessionChanging || this.saving) return;
+        this.nextPage();
+        this.toast = { text: 'Scan dropped, nothing saved', until: performance.now() + 2600 };
+        setTimeout(() => this.render(), 2700);
+        this.render();
+      },
       captureNow: () => { if (this.settings.workflow === 'batch' && this.cycle.current === 'live') void this.captureBatch(true); },
       settings: () => { this.cancelCameraOpen(); this.overlay = 'settings'; this.render(); },
       theme: () => this.toggleTheme(),
@@ -277,6 +284,14 @@ export class App {
       },
       openSaved: (key) => { this.closeSavedCard(); this.collection.open = key; this.render(); },
       deleteSaved: (key) => { deletePage(key); this.closeSavedCard(); this.collection.open = null; this.reloadCollection(); this.render(); },
+      splitSaved: (key) => {
+        void splitPage(key).then((ok) => {
+          if (ok) { this.collection.open = null; this.error = null; }
+          else this.error = 'Could not split the page: browser storage is full, or a card is still being checked.';
+          this.reloadCollection();
+          this.render();
+        });
+      },
       deleteSavedCard: (key, number) => { deleteSavedCard(key, number); this.closeSavedCard(); if (!loadPages().some((p) => p.key === key)) this.collection.open = null; this.reloadCollection(); this.render(); },
       openSavedCard: (key, number) => { if (number === null) { this.closeSavedCard(); this.render(); } else void this.openSavedCard(key, number); },
       savedPick: (identity) => { if (this.collection.card) { this.collection.card.pick = identity; this.touchCollection(); } },

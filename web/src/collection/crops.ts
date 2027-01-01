@@ -51,6 +51,10 @@ export async function deletePageCrops(pageKey: string): Promise<void> {
   try { await tx('readwrite', (s) => s.delete(IDBKeyRange.bound(`${pageKey}#`, `${pageKey}#￿`))); } catch { /* best effort */ }
 }
 
+export async function deleteCrops(pageKey: string, number: number): Promise<void> {
+  try { await tx('readwrite', (s) => s.delete(key(pageKey, number))); } catch { /* best effort */ }
+}
+
 export async function encodeBitmap(bitmap: ImageBitmap, type: 'image/png' | 'image/jpeg', quality?: number): Promise<Blob> {
   const c = new OffscreenCanvas(bitmap.width, bitmap.height);
   c.getContext('2d')!.drawImage(bitmap, 0, 0);

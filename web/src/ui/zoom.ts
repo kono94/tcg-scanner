@@ -29,6 +29,16 @@ export function zoomAbout(z: ZoomState, scale: number, px: number, py: number, v
   return limited({ scale: s, x: px - (px - z.x) * k, y: py - (py - z.y) * k }, view);
 }
 
+/**
+ * A spot with the card around it: readable also when the outline of the card is a little off.
+ * `grow`: how much wider than the spot; `shape`: height / width of the picture.
+ */
+export function surroundings(spot: Spot, grow: number, shape: number): Spot {
+  const width = Math.min(1, spot.width * grow), height = Math.min(1, width * shape / CARD_ASPECT);
+  const inside = (middle: number, size: number) => Math.min(1 - size, Math.max(0, middle - size / 2));
+  return { x: inside(spot.x + spot.width / 2, width), y: inside(spot.y + spot.height / 2, height), width, height };
+}
+
 /** A part of the card in the middle of the view. */
 export function zoomTo(spot: Spot, view: Size): ZoomState {
   const card = cardSize(view);

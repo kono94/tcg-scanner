@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardSize, limited, MAX_ZOOM, pinch, WHOLE, zoomAbout, zoomTo, type ZoomState } from '../src/ui/zoom';
+import { cardSize, limited, MAX_ZOOM, pinch, surroundings, WHOLE, zoomAbout, zoomTo, type ZoomState } from '../src/ui/zoom';
 
 const view = { width: 390, height: 724 };
 /** Where a point of the card (from its centre, unscaled) is seen. */
@@ -16,6 +16,16 @@ describe('zoom', () => {
     expect(seen(z, 60, -40)).toEqual([60, -40]);
     expect(zoomAbout(z, 99, 0, 0, view).scale).toBe(MAX_ZOOM);
     expect(zoomAbout(z, 0.1, 0, 0, view)).toMatchObject({ scale: 1 });
+  });
+  it('shows a spot with the card around it, inside the card', () => {
+    const code = { x: 0.665, y: 0.684, width: 0.27, height: 0.05 }, s = surroundings(code, 1.5, 0.5);
+    expect(s.width).toBeCloseTo(0.405);
+    expect(s.x + s.width).toBe(1);
+    // Room above and below for a card whose outline includes a sleeve (the code sits up to 3% lower or higher).
+    expect(s.y).toBeLessThan(code.y - 0.04);
+    expect(s.y + s.height).toBeGreaterThan(code.y + code.height + 0.04);
+    expect(s.height * 880 / (s.width * 630)).toBeCloseTo(0.5);
+    expect(surroundings({ x: 0, y: 0.95, width: 0.9, height: 0.05 }, 2, 0.5)).toMatchObject({ x: 0, width: 1 });
   });
   it('drags with one finger and scales with two', () => {
     const z = zoomAbout(WHOLE, 3, 0, 0, view);

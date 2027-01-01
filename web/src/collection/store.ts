@@ -7,7 +7,7 @@ import { convertAmount, evidenceFor, finishRead, highest, materialDrop, material
 import type { Holding } from '../prices/history';
 import type { PrintingReading } from '../recognition/printing';
 import type { PriceService } from '../prices/service';
-import { deletePageCrops, encodeBitmap, putCrops } from './crops';
+import { deleteCrops, deletePageCrops, encodeBitmap, getCrops, putCrops } from './crops';
 import { reviewStatus, type PageState } from '../session/page';
 
 export interface SavedValue {
@@ -262,6 +262,32 @@ export function deleteSavedCard(pageKey: string, number: number): void {
   page.cards = page.cards.filter((c) => c.number !== number);
   if (!page.cards.length) return deletePage(pageKey);
   write(PAGES, pages);
+}
+
+/**
+ * Turn a page into single cards of its binder, in the page's order. The first card keeps the page's key, so importing
+ * an older export does not bring the page back. Nothing changes when this returns false (a card is still
+ * waiting to be recognized, or storage is full).
+ */
+export async function splitPage(pageKey: string): Promise<boolean> {
+  const find = () => loadPages().find((p) => p.key === pageKey);
+  const page = find();
+  if (!page?.cards.length || page.cards.some((c) => c.state === 'queued')) return false;
+  const moved = page.cards.slice(1).map((c) => ({ number: c.number, key: `${pageKey}-c${c.number}` }));
+  const undo = async () => { for (const m of moved) await deleteCrops(m.key, m.number); return false; };
+  for (const m of moved) {
+    const crops = await getCrops(pageKey, m.number);
+    if (crops && !await putCrops(m.key, m.number, crops)) return undo();
+  }
+  // Copying took time: use what is saved now, and stop if the cards are not the same any more.
+  const now = find(), same = now?.cards.length === page.cards.length && now.cards.every((c, i) => c.number === page.cards[i].number && c.state !== 'queued');
+  if (!now || !same) return undo();
+  const { appearance: _, ...shared } = now, start = Date.parse(now.savedAt);
+  const singles = now.cards.map((card, i): SavedPage => ({ ...shared, key: i ? moved[i - 1].key : pageKey, savedAt: new Date(start + i).toISOString(),
+    single: true, partial: card.state !== 'confirmed', cards: [card] }));
+  if (!write(PAGES, loadPages().flatMap((p) => (p.key === pageKey ? singles : [p])))) return undo();
+  for (const m of moved) await deleteCrops(pageKey, m.number);
+  return true;
 }
 
 /** Apply a user decision to a saved card (identity, versions, flags); the value is repriced on reload. */

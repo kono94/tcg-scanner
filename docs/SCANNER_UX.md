@@ -35,8 +35,8 @@ or version. A line says where its value comes from, always with icon, colour and
 | Open | orange triangle | The user decides |
 | Not available | grey circle | Not read and nothing to choose |
 
-Only one question is open at a time, the others say `comes next`. Its panel shows the spot of the card to look at and the
-answers with their prices. An answer turns the line green and opens the next question, or the next question disappears
+Only one question is open at a time, the others say `comes next`. Its panel shows the spot of the card to look at, with
+room around it so the text stays readable when the outline is a little off, and the answers with their prices. An answer turns the line green and opens the next question, or the next question disappears
 because it no longer changes the price by €5 (see [the value policy](MATCH_AND_VALUE_POLICY.md)). `Change` reopens a line,
 `Not sure, keep it open` keeps the price range. No percentages: the scores are not calibrated. `Not this card?`,
 `Show in photo` and `Price details` stay closed until tapped. The last step is `Save and scan next`.
@@ -47,7 +47,11 @@ and turn green. After an answer nothing moves by itself: `Next: card 6`, then `B
 with its open cards. Settings → After a scan can start with the open cards right away.
 
 **Names.** `Page N` is a photo of several cards. A card scanned on its own is `Card N` of its binder, takes no page number and
-is a card row in the Collection.
+is a card row in the Collection. `Split into single cards` on a saved page turns its cards into such cards; they keep their
+values, answers and pictures. It asks first, because there is no way back.
+
+**Dropping a scan.** The bin at the top right of the review throws the scan away without saving it and returns to the
+camera; `Scan again` does the same, but the bin says so.
 
 **Zoom.** Tapping the scan shows it full screen, always starting with the whole card at 1.0×, up to 6×: pinch, double tap,
 drag, slider, −/+. The level is always shown. `Whole card`, the set code and `Edition` jump to their spot.

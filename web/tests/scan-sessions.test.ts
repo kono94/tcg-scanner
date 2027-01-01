@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { activeScanSession, cardNumber, currentSession, deleteScanSession, finishScanSession, isSingle, loadPages, loadScanSessions, nextCaptureNumber, renameScanSession, resumeScanSession, savePage, startScanSession, writePage, type SavedPage } from '../src/collection/store';
-import { deletePageCrops } from '../src/collection/crops';
+import { activeScanSession, cardNumber, currentSession, deleteScanSession, finishScanSession, isSingle, loadPages, loadScanSessions, nextCaptureNumber, renameScanSession, resumeScanSession, savePage, splitPage, startScanSession, writePage, type SavedPage } from '../src/collection/store';
+import { deleteCrops, deletePageCrops, putCrops } from '../src/collection/crops';
 import { Catalog } from '../src/recognition/catalog';
 import type { PageState } from '../src/session/page';
 
-vi.mock('../src/collection/crops', async (original) => ({ ...await original<typeof import('../src/collection/crops')>(), deletePageCrops: vi.fn(async () => {}) }));
+vi.mock('../src/collection/crops', async (original) => ({ ...await original<typeof import('../src/collection/crops')>(), deletePageCrops: vi.fn(async () => {}), getCrops: vi.fn(async (page: string, n: number) => ({ canonical: `${page}#${n}` })), putCrops: vi.fn(async () => true), deleteCrops: vi.fn(async () => {}) }));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -81,6 +81,39 @@ describe('persistent scan sessions', () => {
     // Saved before scans carried the mark: one card is a card, a batch page stays a page.
     expect(isSingle({ ...get('a'), single: undefined })).toBe(true);
     expect(isSingle({ ...get('a'), single: undefined, batchId: 'b' })).toBe(false);
+  });
+
+  describe('splitting a page', () => {
+    const card = (number: number, state = 'confirmed') => ({ number, state, name: `c${number}` }) as SavedPage['cards'][number];
+    const setup = (cards: SavedPage['cards']) => {
+      const red = startScanSession('Red Binder');
+      writePage({ ...saved('before', red.id, 1), cards: [card(1)], single: true, savedAt: '2026-10-17T15:00:00Z' });
+      writePage({ ...saved('page', red.id, 1), cards, appearance: ['x'] });
+      writePage({ ...saved('after', red.id, 2), cards: [card(1)], single: true, savedAt: '2026-10-17T17:00:00Z' });
+    };
+
+    it('makes its cards single cards at the same place, with their crops', async () => {
+      setup([card(1), card(3, 'needs-attention')]);
+      expect(await splitPage('page')).toBe(true);
+      const pages = loadPages(), at = (key: string) => pages.find((p) => p.key === key)!;
+      expect(pages.map((p) => [p.key, p.cards.map((c) => c.name), isSingle(p), cardNumber(pages, p), p.partial])).toEqual([
+        ['before', ['c1'], true, 1, false], ['page', ['c1'], true, 2, false], ['page-c3', ['c3'], true, 3, true], ['after', ['c1'], true, 4, false]]);
+      expect(at('page').appearance).toBeUndefined();
+      expect(vi.mocked(putCrops).mock.calls).toEqual([['page-c3', 3, { canonical: 'page#3' }]]);
+      expect(vi.mocked(deleteCrops).mock.calls).toEqual([['page', 3]]);
+    });
+
+    it('changes nothing while a card waits, or when the pictures cannot be copied', async () => {
+      setup([card(1), card(2, 'queued')]);
+      const before = JSON.stringify(loadPages());
+      expect(await splitPage('page')).toBe(false);
+      expect(JSON.stringify(loadPages())).toBe(before);
+      writePage({ ...loadPages().find((p) => p.key === 'page')!, cards: [card(1), card(2)] });
+      vi.mocked(putCrops).mockResolvedValueOnce(false);
+      expect(await splitPage('page')).toBe(false);
+      expect(loadPages().find((p) => p.key === 'page')!.cards).toHaveLength(2);
+      expect(vi.mocked(deleteCrops).mock.calls).toEqual([['page-c2', 2]]);
+    });
   });
 
   it('migrates old session groups without changing saved keys, duplicate numbering, or quantities', () => {

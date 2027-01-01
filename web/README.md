@@ -92,7 +92,7 @@ After a scan, one card opens as that card and several as a page overview; what e
 `docs/SCANNER_UX.md` (Review of a scan).
 
 The UI says binder → page → card; a card scanned on its own is a card of the binder, not a page
-(`SavedPage.single`, `isSingle`), and takes no page number. In code and storage a binder is still a scan session
+(`SavedPage.single`, `isSingle`), and takes no page number. `splitPage` turns a saved page into single cards. In code and storage a binder is still a scan session
 and a page a capture/`SavedPage`. A new unnamed binder is called `Binder N`. Rename or
 continue any binder from its Collection heading. Collection has two views: **Binders**
 (binder → pages and single cards) and **All cards** (every saved card sorted by current value, with a

@@ -105,6 +105,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .s4.on .m { border-color: var(--ink); border-top-color: transparent; animation: rot .7s linear infinite; }
 .bigc { font-weight: 700; font-size: 60px; line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; margin: 2px 0 6px; }
 .bigc .of { color: var(--faint); }
+.split { display: block; margin: 14px 0 4px; }
 .note { font-size: 13px; color: var(--muted); line-height: 1.45; }
 
 /* Progress bar: one bucket per detected card (count known after detection). */
@@ -465,7 +466,10 @@ dialog.modal input { box-sizing: border-box; width: 100%; min-height: 44px; marg
 /* Review of one card: the lines say what was read (check), assumed (diamond) or needs the user (triangle). */
 .mark { flex: none; display: block; }
 .vhead { flex: none; display: flex; align-items: center; justify-content: space-between; min-height: 56px; padding: max(6px, env(safe-area-inset-top)) 8px 0; }
-.vtitle { min-width: 0; text-align: center; line-height: 1.25; }
+.vside { flex: none; display: flex; justify-content: flex-end; min-width: 44px; }
+.vhead.two .vside { min-width: 88px; }
+.vhead.two .vtitle { padding-left: 44px; }
+.vtitle { flex: 1; min-width: 0; text-align: center; line-height: 1.25; }
 .vtitle b, .vtitle small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vtitle b { font-size: 15px; font-weight: 600; }
 .vtitle small { font-size: 13px; color: var(--muted); }
@@ -497,13 +501,11 @@ button.fact { cursor: pointer; }
 .fact .flang { display: none; }
 .fnote { flex: 0 1 auto; max-width: 42%; font-size: 13px; line-height: 1.3; color: var(--muted); text-align: right; }
 .fnote u { display: block; text-underline-offset: 2px; }
-.snip { flex: 0 1 112px; min-width: 64px; height: 29px; object-fit: cover; border-radius: 5px; display: block; background: var(--well); }
+.snip { flex: 0 1 112px; min-width: 64px; height: 40px; object-fit: cover; border-radius: 5px; display: block; background: var(--well); }
 .qbox { margin: 10px 0 8px; padding: 14px; border: 2px solid var(--att); border-radius: 14px; background: var(--attBg); }
 .qbox h3 { display: flex; gap: 10px; align-items: center; margin: 0; font-size: 21px; font-weight: 700; line-height: 1.2; }
 .qbox .spot { margin-top: 12px; }
-.qbox .spot canvas { display: block; max-width: 100%; height: 96px; margin: 0 auto; border-radius: 8px; background: var(--well); }
-.qbox .spot canvas.wide { width: 100%; height: 64px; object-fit: cover; }
-.qbox .spot .mag { bottom: calc(50% - 16px); }
+.qbox .spot canvas { display: block; width: 100%; aspect-ratio: 2; object-fit: cover; border-radius: 8px; background: var(--well); }
 .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
 .opts button { min-width: 0; min-height: 64px; display: flex; flex-direction: column; align-items: flex-start; padding: 10px 12px; border: 2px solid var(--line2); border-radius: 12px; background: var(--bg); color: var(--ink); font: 600 16px/1.25 var(--sans); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .opts button.on { border-color: var(--ok); }
@@ -534,6 +536,7 @@ button.fact { cursor: pointer; }
   .cstat { grid-column: 2; grid-row: 2; align-self: start; flex-direction: row; align-items: center; gap: 7px; padding: 0; font-size: 16px; }
   .cstat .mark { width: 18px; height: 18px; }
   .facts { margin-top: 6px; }
+  .qbox .spot canvas { aspect-ratio: 2.6; }
   .merge .f-language, .merge .f-code .fl { display: none; }
   .merge .f-code b { flex: none; }
   .merge .f-code .flang { display: block; flex: 1; }

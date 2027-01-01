@@ -125,4 +125,29 @@ test('several cards: the page shows who needs the user, and leads through them',
   await expect(review.locator('.ptotal')).toContainText('€98 + 1 open');
   await review.getByRole('button', { name: 'Scan next page' }).click();
   await expect(page.getByText('Page 1 saved · 3 cards')).toBeVisible();
+
+  // The page becomes three single cards; values and pictures stay.
+  await page.locator('.homebtn').click();
+  await page.locator('.hbtn', { hasText: 'Collection' }).click();
+  await page.locator('.prow').click();
+  const rows = async () => (await page.locator('.crow2').allInnerTexts()).map((t) => t.replace(/card \d+/, '')).sort();
+  await expect(page.locator('.crow2')).toHaveCount(3);
+  const before = await rows();
+  if (shots) await page.screenshot({ path: `${shots}/s1-page.png` });
+  await page.getByRole('button', { name: 'Split into single cards' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Split' }).click();
+  await expect(page.locator('.crow2')).toHaveCount(3);
+  await expect(page.locator('.prow')).toHaveCount(0);
+  expect(await rows()).toEqual(before);
+  if (shots) await page.screenshot({ path: `${shots}/s2-split.png` });
+  await page.locator('.crow2').last().click();
+  await expect(page.locator('.savedcard').getByRole('button', { name: 'Enlarge your scan' })).toBeVisible();
+});
+
+test('a scan can be dropped without saving it', async ({ page }) => {
+  await scan(page, [null]);
+  await page.getByRole('button', { name: 'Drop this scan' }).click({ timeout: 60000 });
+  await expect(page.getByText('Scan dropped, nothing saved')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Scan now' })).toBeEnabled();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('tcg-scanner-collection-v1') ?? '[]').length)).toBe(0);
 });
