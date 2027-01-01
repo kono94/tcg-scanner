@@ -7,7 +7,8 @@ import { boxCorners } from '../src/vision/quad';
 import { Catalog, type CatalogCard } from '../src/recognition/catalog';
 import { needsUserFirst, type SavedCard, type SavedPage } from '../src/collection/store';
 import { applyPrinting, closeUpTarget, decideMatch, printingCodes } from '../src/recognition/policy';
-import { combineReadings, ctcScore, printedForms, printingKey, readPrinting, ROWS, ROWS_TOP, stripTensor, ZONE, type Place, type PrintingReading, type Strip } from '../src/recognition/printing';
+import { combineReadings, ctcScore, printedForms, printingKey, readPrinting, stripTensor, ZONE, type Place, type PrintingReading, type Spots, type Strip } from '../src/recognition/printing';
+import { DETECTOR_INPUT, gaps, REFERENCE_X, textBoxes } from '../src/recognition/print-line';
 import { summarizeValue, type Quote } from '../src/recognition/value';
 
 const CHARS = ['', ...'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. abcdefghijklmnopqrstuvwxyz'];
@@ -21,10 +22,14 @@ function strip(text: string, strength = 12): Strip {
   }
   return { data, steps, classes };
 }
-/** A card whose code and edition stand in the given rows. */
+/** The height a strip reads at a place on the card. */
+const at = (p: Place, x: number) => p.y + 20 + p.slope * (x - p.x - 170);
+/** A card with its code on the right and its edition on the left, at these heights. */
 const printed = (code: [number, string] | null, edition: [number, string] | null) => async (places: Place[]) =>
-  places.map((p) => { const line = p.x > 300 ? code : edition, r = (p.y - ROWS_TOP) / 10; return strip(line && Math.abs(line[0] - r) <= 1 ? line[1] : ''); });
-const read = (code: [number, string] | null, edition: [number, string] | null, codes = ['STON-EN014', 'DPKB-EN020', 'SDK-001']) => readPrinting(printed(code, edition), CHARS, codes);
+  places.map((p) => { const text = p.x > 300 ? code : edition; return strip(text && Math.abs(text[0] - at(p, p.x > 300 ? 780 : 130)) <= 9 ? text[1] : ''); });
+const CODES = ['STON-EN014', 'DPKB-EN020', 'SDK-001'];
+const USUAL: Spots = { texts: [], gaps: [{ y: 983, slope: 0 }, { y: 913, slope: 0 }] }; // the print stands at 910
+const read = (code: [number, string] | null, edition: [number, string] | null, spots = USUAL) => readPrinting(printed(code, edition), CHARS, CODES, spots);
 
 describe('printing reader', () => {
   it('scores label sequences like a full enumeration of the alignments', () => {
@@ -49,28 +54,64 @@ describe('printing reader', () => {
   });
 
   it('reads code, language and edition', async () => {
-    expect(await read([8, 'STON-DE014'], [8, '1. Auflage'])).toMatchObject({ code: 'STON-DE014', language: 'de', edition: '1st Edition' });
-    expect(await read([9, 'SDK-G001'], [10, 'LIMITIERTE AUFLAGE'])).toMatchObject({ code: 'SDK-G001', language: 'de', edition: 'Limited' });
+    expect(await read([910, 'STON-DE014'], [910, '1. Auflage'])).toMatchObject({ code: 'STON-DE014', language: 'de', edition: '1st Edition', line: expect.closeTo(910 / 1257, 3), editionLine: expect.closeTo(910 / 1257, 3) });
+    expect(await read([907, 'SDK-G001'], [912, 'LIMITIERTE AUFLAGE'])).toMatchObject({ code: 'SDK-G001', language: 'de', edition: 'Limited' });
+  });
+
+  it('reads the detected text first, with few strips', async () => {
+    const places: Place[] = [], card = printed([910, 'STON-DE014'], [910, '1. Auflage']);
+    const spots: Spots = { ...USUAL, texts: [{ left: 700, right: 860, y: 911, slope: 0.01 }, { left: 60, right: 820, y: 960, slope: 0 }, { left: 70, right: 190, y: 910, slope: 0 }] };
+    expect(await readPrinting(async (p) => { places.push(...p); return card(p); }, CHARS, CODES, spots)).toMatchObject({ code: 'STON-DE014', edition: '1st Edition' });
+    expect(places.map((p) => p.x)).toEqual([560, 30]); // one strip each; neither the card text nor the edition is taken for the code
   });
 
   it('calls a card Unlimited only where an edition would have been visible', async () => {
-    expect((await read([8, 'STON-DE014'], null)).edition).toBe('Unlimited');
-    expect((await read([0, 'STON-DE014'], null)).edition).toBeNull(); // the line may be cut off
-    expect((await read([ROWS - 1, 'STON-DE014'], null)).edition).toBeNull();
+    expect((await read([910, 'STON-DE014'], null)).edition).toBe('Unlimited');
+    expect((await read([910, 'STON-DE014'], null, { ...USUAL, texts: [{ left: 70, right: 190, y: 908, slope: 0 }] })).edition).toBeNull(); // some text stands there
+    expect((await read([780, 'STON-DE014'], null, { texts: [], gaps: [{ y: 783, slope: 0 }] })).edition).toBeNull(); // wrong corners: it may be cut off
+    expect((await read([910, 'STON-DE014'], null, { texts: [], gaps: [{ y: 920, slope: -0.14 }] })).edition).toBeNull();
     expect((await read(null, null)).edition).toBeNull(); // nothing readable at all
-    expect((await read([5, 'STON-DE014'], [14, '1. Auflage'])).edition).toBeNull(); // far from the code: effect text can look like it
+    expect((await read([910, 'STON-DE014'], [970, '1. Auflage'])).edition).toBe('Unlimited'); // not its line: effect text can look like it
   });
 
-  it('takes a readable code outside its usual place, and the edition on the slanted line beside it', async () => {
-    // The code stands 70 px above the usual rows; the card is tilted, so the edition stands lower.
-    expect(await read([-7, 'SDK-G001'], [-1, '1. Auflage'])).toMatchObject({ code: 'SDK-G001', language: 'de', edition: '1st Edition', line: expect.closeTo((766 + 20) / 1257, 2), editionLine: expect.closeTo((826 + 20) / 1257, 2) });
-    expect((await read([-7, 'SDK-G001'], null)).edition).toBeNull(); // nothing seen on a card with wrong corners proves nothing
-    expect((await read([-7, 'SDK-G001'], [8, '1. Auflage'])).edition).toBeNull(); // too steep: not its line
-    expect((await read([-7, 'RA01-DE033'], null)).code).toBeNull(); // another card's code
-    // One strip that fits does not count against others that show a complete different code.
-    const mixed = (other: string) => readPrinting(async (places) => places.map((p) => strip(p.x < 300 || p.y > 780 ? '' : p.y === 770 && p.slope > 0 ? 'SDK-001' : p.y > 720 ? other : '')), CHARS, ['SDK-001']);
+  it('follows the line of a tilted card to its edition', async () => {
+    const spots: Spots = { texts: [], gaps: [{ y: 769, slope: -0.14 }] }, line = (x: number) => 766 - 0.14 * (x - REFERENCE_X);
+    expect(await read([line(780), 'SDK-G001'], [line(130), '1. Auflage'], spots)).toMatchObject({ code: 'SDK-G001', language: 'de', edition: '1st Edition', editionLine: expect.closeTo(line(200) / 1257, 2) });
+  });
+
+  it('does not take a cut-off code against strips that show a complete other one', async () => {
+    const spots: Spots = { texts: [], gaps: [{ y: 913, slope: 0 }, { y: 943, slope: 0 }, { y: 883, slope: 0 }] };
+    const mixed = (other: string) => readPrinting(async (places) => places.map((p) => strip(p.x < 300 ? '' : at(p, 780) === 910 ? 'SDK-001' : at(p, 780) > 870 ? other : '')), CHARS, ['SDK-001'], spots);
     expect((await mixed('SDK-007')).code).toBeNull();
     expect((await mixed('')).code).toBe('SDK-001');
+  });
+
+  it('reads the edition also where no code is readable', async () => {
+    expect(await read([910, 'RA01-DE033'], [910, '1. Auflage'])).toMatchObject({ code: null, language: null, edition: '1st Edition' });
+    expect((await read([910, 'STON-DE015'], null)).code).toBeNull();
+    expect(await read([910, 'STON-DE014'], [910, '1. Auflage'], { texts: [], gaps: [] })).toEqual({ code: null, language: null, edition: null });
+  });
+
+  it('finds the gap between picture frame and text box on a tilted card', () => {
+    // Picture, card, text box with lines of text; the whole card falls by 0.06 per pixel.
+    const data = new Uint8Array(ZONE.width * ZONE.height * 3);
+    for (let y = 0; y < ZONE.height; y++) for (let x = 0; x < ZONE.width; x++) {
+      const v = y + ZONE.y - 0.06 * (x + ZONE.x - REFERENCE_X), text = v > 945 && v % 28 < 12 && x % 9 < 4;
+      data.set(v < 880 ? [60, (x * 7) % 90, 70] : v < 920 ? [200, 120, 60] : text ? [40, 40, 40] : [240, 220, 190], (y * ZONE.width + x) * 3);
+    }
+    const [best] = gaps({ width: ZONE.width, height: ZONE.height, data }, ZONE);
+    expect(Math.abs(best.y - 900)).toBeLessThanOrEqual(10);
+    expect(best.slope).toBeCloseTo(0.06, 5);
+  });
+
+  it('turns the map of the text detector into texts on the card', () => {
+    const { width, height } = DETECTOR_INPUT, map = new Float32Array(width * height);
+    for (let x = 480; x <= 600; x++) for (let d = -4; d <= 4; d++) map[(150 + Math.round((x - 540) * 0.1) + d) * width + x] = 0.9;
+    map[10 * width + 10] = 0.9; // a speck
+    const boxes = textBoxes(map, ZONE, ZONE);
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0].left).toBeCloseTo(30 + 480 * 870 / 640, 1); expect(boxes[0].right).toBeCloseTo(30 + 600 * 870 / 640, 1);
+    expect(boxes[0].y).toBeCloseTo(690 + 150 * 356 / 256, 0); expect(boxes[0].slope).toBeCloseTo(0.1 * (356 / 256) / (870 / 640), 2);
   });
 
   it('follows a slanted line', () => {
@@ -80,11 +121,6 @@ describe('printing reader', () => {
     const middle = (slope: number) => { const t = stripTensor({ width: ZONE.width, height: ZONE.height, data }, [{ x: 560, y: ZONE.y + y0, slope }]); return [5, 200, 400].map((x) => (t[24 * 408 + x] + 1) * 127.5); };
     middle(0.07).forEach((v) => expect(v).toBeGreaterThan(235));
     expect(Math.min(...middle(0))).toBeLessThan(160);
-  });
-
-  it('leaves a code open that no known printing explains', async () => {
-    expect(await read([8, 'RA01-DE033'], [8, '1. Auflage'])).toMatchObject({ code: null, language: null, edition: '1st Edition' });
-    expect((await read([8, 'STON-DE015'], null)).code).toBeNull();
   });
 });
 

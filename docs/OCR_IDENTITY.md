@@ -13,40 +13,45 @@ capture → detect physical cards → source-resolution crop/rectification + qua
 
 We do not need to know the printed ID's location in advance: a text detector proposes regions; recognition supplies strings and confidence; syntax and catalog lookup find plausible ID evidence. Keep the bounding polygons/boxes and crop/source transforms with every token. An OCR result anywhere on a card is not necessarily its ID: attack damage, HP, copyright years, set totals and explanatory text also contain numbers.
 
-PaddleOCR with text detection/oriented regions is a sensible backend to benchmark. It is not installed or integrated yet. Tesseract is available locally with English/OSD/numeric models; Japanese recognition is not currently available, although Latin printed codes may still be readable. Record the backend, language/model/version, region confidence and source pixel size. OCR improvements cannot restore characters that glare, blur or low source resolution has erased.
+PaddleOCR with text detection/oriented regions is a sensible backend to benchmark as a general reader; only the Yu-Gi-Oh! printing reader below uses its models. Tesseract is available locally with English/OSD/numeric models; Japanese recognition is not currently available, although Latin printed codes may still be readable. Record the backend, language/model/version, region confidence and source pixel size. OCR improvements cannot restore characters that glare, blur or low source resolution has erased.
 
 ## Yu-Gi-Oh! printing reader (implemented)
 
-`training/recognition/printing.py` defines the contract `yugioh-printing-v2`; `web/src/recognition/printing.ts` is
-the browser version. It runs after the artwork match and only answers which known printing this is:
+`training/recognition/printing.py` defines the contract `yugioh-printing-v3`, `training/recognition/print_line.py` finds the
+line to read; `web/src/recognition/printing.ts` and `print-line.ts` are the browser version. It runs after the artwork match and only answers which known printing this is:
 
-1. The strip between artwork and text box is cut from the full-resolution image. Its position is a search
-   hint: 18 overlapping lines are tried, not one fixed place. Without a code there, the card is searched from the lower part of
-   the artwork down to the text box with slanted lines: a readable code counts wherever it stands, for example on a tilted
-   card or with wrong corners. More lines must then show it than a complete different code: a line that cuts a code in half can
-   fit another.
+1. The part of the card from the lower artwork to the text box is cut from the full-resolution image, and the line with code and
+   edition is looked for in two ways. A text detector (PP-OCRv6 tiny, 1 MB) marks all text in one pass; short texts on the right
+   are read first. While the code is open, the gaps between picture frame and text box are read: two long edges with nothing
+   between them in the middle of the card, which also shows faint print's place and the tilt. A nearly accepted code is read again
+   closely around its strip. More strips must show the code than a complete different one, because a strip that cuts a code in half can fit another.
 2. A small text recognizer (PP-OCRv6) scores every way the matched artworks' set codes are printed (English,
    German and the older region letters), and also reads freely.
 3. A code counts only with a clear lead over the next printing, and only when the free reading is not much
    better. Otherwise the code stays open; the nearest code is never assigned.
-4. "1st Edition" and "Limited" count beside the code only. "Unlimited" (nothing printed) needs a readable code, away from the
-   strip's edge, and no trace of an edition on any line. For a code outside the usual place the edition is looked for on a slanted
-   line beside it, and a missing one stays open.
+4. The edition is read at the left end of the code's line. "Unlimited" (nothing printed) needs a readable code on a line where a
+   card with right corners has it, no trace of an edition, and no text detected at that place; otherwise the edition stays open.
 5. A close-up photo is read with the card's corners found at several sizes. The code must be readable, otherwise the photo changes
    nothing; the edition needs two readings that agree.
 
 Evidence (2027-01-01, 32 phone captures of 4-pocket pages, one person's cards, labels read by AI from the crops):
-Python reads 92 of 103 set codes and 89 of 107 editions, the rest stay open, none is wrong; with the true printing removed
+Python and the browser each read 92 of 103 set codes and 97 of 107 editions, the rest stay open, none is wrong; with the true printing removed
 from the candidates, 0 of 103 are accepted. Rules were adjusted after looking at all of these cards, so this is
-development evidence, not an independent accuracy. With corners shifted by up to 5 %, 0 of 206 codes were wrong, but single edition readings were
-wrong in 3 of about 210 before the present limits. Averaging several blurred images did not help; keeping
-the best single reading did.
+development evidence, not an independent accuracy. With corners shifted by up to 2 % and 5 % of the card's width (one random shift each), 0 of 206
+codes and 0 of 214 editions were wrong. Averaging several blurred images did not help; keeping the best single reading did.
 
 Single cards held in the hand, tilted under the phone's light (21 views of 2027-01-01, one person, no labels; checked by eye):
-Python reads 15 codes, 5 of them only by the search outside the usual place; the browser reads 14. The others are blurred, dark or
-badly outlined, or a borderline case that depends on a few pixels of the corners. The search was developed on these views.
+Python reads 15 codes. The others are blurred, dark or badly outlined.
 
-Merging images, other card layouts, 9-pocket pages and cards in other languages are untested or unsupported.
+Cost: 6 strips per card on average, at most about 20. In desktop Chrome limited to one thread, as the app does on iPhones, 11 cards took
+0.5 s in the median and 2.2 s at most; the text detector takes about as long as one strip. Not measured on a phone.
+
+Finding the line on its own: the detector alone led to 79 of the 103 codes (it misses faint print), the gaps alone to 90.
+On catalog images with a code printed on them, tilted, blurred and compressed (synthetic, 24 per layout), both read nearly all codes of effect, spell, trap, fusion, ritual,
+synchro, Xyz, Link and token cards, none wrong; on Link cards the arrows keep about a third of the editions open, and 1 of 80 was wrong before detected text ruled out
+"Unlimited". Pendulum cards have their code at the bottom left, which is not read.
+
+Merging images, photos of Xyz, Link and other newer layouts, 9-pocket pages and cards in other languages are untested or unsupported.
 
 ## Pokémon 1st Edition stamp (`pokemon-stamp-v1`)
 

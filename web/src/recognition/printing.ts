@@ -1,25 +1,30 @@
 // Which printing a Yu-Gi-Oh! card is: the known printings of the matched artwork are scored on the
-// image (contract yugioh-printing-v2; training/recognition/printing.py explains and measures it).
+// image (contract yugioh-printing-v3; training/recognition/printing.py explains and measures it).
 import type { RGBImage } from '../vision/image';
+import { REFERENCE_X, type Line, type TextBox } from './print-line';
 
 /** The part of the card kept for reading: x, y, width, height on the card warped to CARD. */
 export const CARD = { width: 900, height: 1257 };
 export const ZONE = { x: 30, y: 690, width: 870, height: 356 };
-/** The usual place: this many rows from here on, on a card whose corners are right. */
-export const ROWS = 18, ROWS_TOP = 836, ROW_STEP = 10, ROW_HEIGHT = 40;
-/** Strip columns on the card. */
-export const CODE_X = 520, EDITION_X = 30, STRIP_WIDTH = 340;
-/** The wide search for a code outside its usual place (wrong corners, tilted card): slanted strips over the whole zone. */
-const WIDE_X = 560, WIDE_STEP = 20, SLOPES = [-0.07, 0.07], NEAR_SLOPES = [-0.14, -0.07, 0, 0.07, 0.14];
-/** A line this steep at most connects the code and its edition. */
-const MAX_SLOPE = 0.17;
+const ROW_HEIGHT = 40, STRIP_WIDTH = 340, EDITION_X = 30;
+/** A detected text this wide whose middle lies right of `from` can be the code. */
+const CODE_TEXT = { min: 70, max: 270, from: 520, slope: 0.25 };
+/** The gaps to read and how, tried in this order while the code is open: which, left edge of the strip, offsets. */
+const GAP_STAGES = [{ from: 0, to: 3, x: 540, offsets: [0] }, { from: 0, to: 3, x: 560, offsets: [-5, 5] }, { from: 3, to: 6, x: 540, offsets: [0] }];
+/** A code that is nearly accepted is read again closely around its strip: shifts of left edge, height and slope. */
+const NEARLY = 10, CLOSER = [[-20, 0, 0], [-40, 0, 0], [0, -3, 0], [0, 3, 0], [-20, 0, -0.03], [-20, 0, 0.03]];
+/** The print stands a little above the middle of the gap. */
+const PRINT_OFFSET = -3;
+const SAME_LINE = 10;
+/** Where the line lies on a card with right corners; elsewhere the edition may be cut off. */
+const USUAL = { from: 876, to: 1006, slope: 0.08 };
 /** A free reading that looks like a whole set code. */
 const COMPLETE = /^[A-Z0-9]{3,4}-[A-Z]{0,2}\d{3}$/;
 /** Letters read as the digits they look like, so IOC-090 and 10C-090 are the same code. */
 const alike = (text: string) => text.replace(/[IOSBZ]/g, (c) => ({ I: '1', O: '0', S: '5', B: '8', Z: '2' })[c]!);
 export const INPUT = { width: 408, height: 48 };
 
-const MIN_MARGIN = 2, MAX_GAP = 5, EDGE_ROWS = 2, EDITION_ROWS = 3;
+const MIN_MARGIN = 2, MAX_GAP = 5;
 const REGIONS_NEW = ['EN', 'DE', 'FR', 'IT', 'ES', 'SP', 'PT'];
 const REGIONS_OLD = ['', 'E', 'G', 'F', 'I', 'S', 'P', 'K', 'N', ...REGIONS_NEW];
 const REGION_LANGUAGE: Record<string, string> = { '': 'en', EN: 'en', E: 'en', K: 'en', N: 'en', DE: 'de', G: 'de', FR: 'fr', F: 'fr',
@@ -38,7 +43,7 @@ export interface PrintingReading {
   language: string | null;
   /** Height of the middle of the code's line on the card it was read from, 0..1; absent without a code. */
   line?: number;
-  /** The same for the edition, where it was seen on another height than the code. */
+  /** The same for the edition, where its text was seen. */
   editionLine?: number;
   /** Collector number of a Pokémon card whose picture exists in several sets, e.g. 4/102; absent or null while open. */
   number?: string | null;
@@ -54,7 +59,12 @@ export interface Strip { data: Float32Array; steps: number; classes: number }
 /** A strip on the card: its left edge, its top in the middle of its length, and how much its line falls per pixel. */
 export interface Place { x: number; y: number; slope: number }
 export type ReadStrips = (places: Place[]) => Promise<Strip[]>;
+/** Where code and edition can stand: the detected texts, and the gaps between picture frame and text box, best first. */
+export interface Spots { texts: readonly TextBox[]; gaps: readonly Line[] }
 
+/** The strip whose middle runs along a line. */
+const stripOn = (line: Line, x: number, offset = 0): Place =>
+  ({ x, y: Math.floor(line.y + offset - ROW_HEIGHT / 2 + line.slope * (x + STRIP_WIDTH / 2 - REFERENCE_X) + 0.5), slope: line.slope });
 /** Where the middle of a strip lies on the card, 0..1. */
 const lineOf = (place: Place) => (place.y + ROW_HEIGHT / 2) / CARD.height;
 
@@ -71,9 +81,9 @@ export function stripsTensor(image: RGBImage, at: readonly { x: number; y: numbe
       const level = Math.min(size.height - 1, Math.max(0, ((y + 0.5) * size.height) / h - 0.5));
       for (let x = 0; x < w; x++) {
         const u = Math.min(size.width - 1, Math.max(0, ((x + 0.5) * size.width) / w - 0.5)), left = Math.floor(u), fx = u - left, right = Math.min(size.width - 1, left + 1);
-        // A slanted strip follows its line, within the image; a level one stays within its own rows.
-        const v = slope ? Math.min(image.height - 1 - y0, Math.max(-y0, level + slope * (u - (size.width - 1) / 2))) : level;
-        const top = Math.floor(v), fy = v - top, below = Math.min(slope ? image.height - 1 - y0 : size.height - 1, top + 1);
+        // A strip follows its line, within the image.
+        const v = Math.min(image.height - 1 - y0, Math.max(-y0, level + slope * (u - (size.width - 1) / 2)));
+        const top = Math.floor(v), fy = v - top, below = Math.min(image.height - 1 - y0, top + 1);
         for (let c = 0; c < 3; c++) {
           const pixel = (yy: number, xx: number) => image.data[((y0 + yy) * image.width + x0 + xx) * 3 + 2 - c];
           const value = (pixel(top, left) * (1 - fx) + pixel(top, right) * fx) * (1 - fy) + (pixel(below, left) * (1 - fx) + pixel(below, right) * fx) * fy;
@@ -145,89 +155,86 @@ function freeScore({ data, steps, classes }: Strip): number {
   return sum;
 }
 
-export async function readPrinting(strips: ReadStrips, characters: readonly string[], codes: readonly string[]): Promise<PrintingReading> {
+export async function readPrinting(strips: ReadStrips, characters: readonly string[], codes: readonly string[], { texts, gaps }: Spots): Promise<PrintingReading> {
   const index = new Map(characters.map((c, i) => [c, i]));
   const labels = (text: string) => [...text].map((c) => index.get(c)!);
   const memo = new Map<string, Strip>(), name = (p: Place) => `${p.x}|${p.y}|${p.slope}`;
-  const get = async (places: Place[]) => {
+  const get = async (places: readonly Place[]) => {
     const missing = places.filter((p) => !memo.has(name(p)));
-    for (let i = 0; i < missing.length; i += ROWS) (await strips(missing.slice(i, i + ROWS))).forEach((s, k) => memo.set(name(missing[i + k]), s));
+    if (missing.length) (await strips(missing)).forEach((s, k) => memo.set(name(missing[k]), s));
     return places.map((p) => memo.get(name(p))!);
   };
-  const usual = (x: number) => (row: number): Place => ({ x, y: ROWS_TOP + row * ROW_STEP, slope: 0 });
-  const every = Array.from({ length: ROWS }, (_, i) => i), half = every.filter((r) => r % 2 === 0);
   const forms = new Map(codes.flatMap((code) => [...printedForms(code)].map(([form, region]) => [form, { key: printingKey(code), language: REGION_LANGUAGE[region] }] as const)));
 
-  const readCode = async (places: Place[], anywhere = false) => {
-    const found = await get(places), texts = found.map((s) => freeText(s, characters)), readable = texts.map((t) => t.replace(/[^A-Z0-9-]/g, '').length >= 4);
+  const readCode = async (places: readonly Place[]) => {
+    const found = await get(places), read = found.map((s) => freeText(s, characters)), readable = read.map((t) => t.replace(/[^A-Z0-9-]/g, '').length >= 4);
     const peaks = [...forms].map(([form, f]) => {
       const seq = labels(form);
       let score = -Infinity, at = 0;
       found.forEach((s, i) => { const v = readable[i] ? ctcScore(s, seq) : -Infinity; if (v > score) { score = v; at = i; } });
       return { form, ...f, score, at };
     });
-    if (!peaks.length || !readable.includes(true)) return { code: null, place: null };
-    const best = peaks.reduce((a, b) => (b.score > a.score ? b : a));
+    const open = { code: null, language: null, at: 0, nearly: false };
+    if (!readable.includes(true)) return open;
+    const best = peaks.reduce((a, b) => (b.score > a.score ? b : a)), gap = freeScore(found[best.at]) - best.score;
     const rival = (other: (p: (typeof peaks)[number]) => boolean) => peaks.reduce((m, p) => (other(p) ? Math.max(m, p.score) : m), -Infinity);
-    if (best.score - rival((p) => p.key !== best.key) < MIN_MARGIN || freeScore(found[best.at]) - best.score > MAX_GAP) return { code: null, place: places[best.at] };
-    // A strip that cuts a code in half can fit another one. Where the place is not known, the strips that show it
-    // must outnumber those that show a complete other code.
-    if (anywhere) {
-      const own = peaks.filter((p) => p.key === best.key), same = own.map((p) => labels(p.form)), names = new Set(own.map((p) => alike(p.form)));
-      const shows = found.map((s, i) => readable[i] && freeScore(s) - Math.max(...same.map((l) => ctcScore(s, l))) <= MAX_GAP);
-      if (shows.filter(Boolean).length <= texts.filter((t, i) => !shows[i] && COMPLETE.test(t) && !names.has(alike(t))).length) return { code: null, place: places[best.at] };
-    }
+    const clear = best.score - rival((p) => p.key !== best.key) >= MIN_MARGIN;
+    if (!clear || gap > MAX_GAP) return { ...open, at: best.at, nearly: clear && gap <= NEARLY };
+    // A strip that cuts a code in half can fit another one: the strips that show it must outnumber those that show a complete other code.
+    const own = peaks.filter((p) => p.key === best.key), same = own.map((p) => labels(p.form)), names = new Set(own.map((p) => alike(p.form)));
+    const shows = found.map((s) => freeScore(s) - Math.max(...same.map((l) => ctcScore(s, l))) <= MAX_GAP);
+    if (shows.filter(Boolean).length <= read.filter((t, i) => !shows[i] && COMPLETE.test(t) && !names.has(alike(t))).length) return { ...open, at: best.at, nearly: true };
     const language = best.score - rival((p) => p.key === best.key && p.language !== best.language) >= MIN_MARGIN ? best.language : null;
-    return { code: best.form, language, place: places[best.at] };
+    return { code: best.form, language, at: best.at, nearly: false };
   };
-  const readEdition = async (places: Place[]): Promise<{ edition: Edition | null; place: Place }> => {
+  const readEdition = async (places: readonly Place[]): Promise<{ edition: Edition | null; place: Place }> => {
     const found = await get(places);
-    const gaps = Object.entries(EDITIONS).map(([name, e]) => {
+    const results = Object.entries(EDITIONS).map(([name, e]) => {
       let score = -Infinity, at = 0;
       for (const text of e.texts) found.forEach((s, i) => { const v = ctcScore(s, labels(text)); if (v > score) { score = v; at = i; } });
       return { name: name as Edition, gap: freeScore(found[at]) - score, place: places[at], ...e };
     });
-    const best = gaps.reduce((a, b) => (b.gap - b.accept < a.gap - a.accept ? b : a));
-    return { edition: best.gap <= best.accept ? best.name : gaps.every((g) => g.gap >= g.exclude) ? 'Unlimited' : null, place: best.place };
+    const best = results.reduce((a, b) => (b.gap - b.accept < a.gap - a.accept ? b : a));
+    return { edition: best.gap <= best.accept ? best.name : results.every((g) => g.gap >= g.exclude) ? 'Unlimited' : null, place: best.place };
   };
+  const seen = ({ edition, place }: { edition: Edition | null; place: Place }) => (edition && edition !== 'Unlimited' ? { edition, editionLine: lineOf(place) } : { edition: null });
 
-  // The usual place: every second row first; the ones between only while the code is open.
-  let code = await readCode(half.map(usual(CODE_X)));
-  if (!code.code && forms.size) code = await readCode(every.map(usual(CODE_X)));
-  if (!code.code && forms.size) {
-    // A readable code counts wherever it stands: first above the usual place, where a tilted card has it, then
-    // everywhere, then more closely around the best spot.
-    const wide: Place[] = [];
-    for (let y = ZONE.y; y + ROW_HEIGHT + 12 <= ZONE.y + ZONE.height; y += WIDE_STEP) for (const slope of SLOPES) wide.push({ x: WIDE_X, y, slope });
-    let found = await readCode(wide.filter((p) => p.y < ROWS_TOP), true);
-    if (!found.code) found = await readCode(wide, true);
-    if (!found.code && found.place) {
-      const { y } = found.place, near = [y - ROW_STEP, y, y + ROW_STEP].filter((v) => v >= ZONE.y).flatMap((v) => NEAR_SLOPES.map((slope): Place => ({ x: WIDE_X, y: v, slope })));
-      found = await readCode([...wide, ...near.filter((p) => !wide.some((w) => name(w) === name(p)))], true);
+  const tried: { place: Place; line: Line }[] = [];
+  const add = (more: typeof tried) => more.forEach((m) => { if (!tried.some((t) => name(t.place) === name(m.place))) tried.push(m); });
+  /** Reads these strips with all before; a code that is nearly accepted is looked at more closely. */
+  const look = async (more: typeof tried) => {
+    add(more);
+    if (!tried.length) return null;
+    let found = await readCode(tried.map((t) => t.place));
+    if (found.nearly) {
+      const { place: { x, y, slope }, line } = tried[found.at];
+      add(CLOSER.map(([dx, dy, turn]) => ({ place: { x: x + dx, y: y + dy, slope: slope + turn }, line })));
+      found = await readCode(tried.map((t) => t.place));
     }
-    if (found.code) {
-      const { edition, place } = await readEdition(beside(found.place));
-      return { code: found.code, language: found.language, line: lineOf(found.place), edition: edition === 'Unlimited' ? null : edition, ...(edition && edition !== 'Unlimited' ? { editionLine: lineOf(place) } : {}) };
+    return found.code ? { code: found.code, language: found.language, ...tried[found.at] } : null;
+  };
+  const printed = (gap: Line): Line => ({ y: gap.y + PRINT_OFFSET, slope: gap.slope });
+  let code: Awaited<ReturnType<typeof look>> = null;
+  if (forms.size) {
+    code = await look(texts.filter((t) => t.right - t.left >= CODE_TEXT.min && t.right - t.left <= CODE_TEXT.max && (t.left + t.right) / 2 > CODE_TEXT.from && Math.abs(t.slope) < CODE_TEXT.slope).map((t) => {
+      const middle = (t.left + t.right) / 2, own = { y: t.y + t.slope * (REFERENCE_X - middle), slope: t.slope };
+      // The gap around a text knows its slope better than the short text itself.
+      const near = gaps.map(printed).find((g) => Math.abs(g.y - own.y) <= SAME_LINE);
+      return { place: stripOn(own, Math.floor(Math.min(560, Math.max(480, middle - STRIP_WIDTH / 2)))), line: near ?? own };
+    }));
+    for (const { from, to, x, offsets } of GAP_STAGES) {
+      if (code) break;
+      code = await look(gaps.slice(from, to).flatMap((g) => offsets.map((d) => ({ place: stripOn(g, x, PRINT_OFFSET + d), line: printed(g) }))));
     }
   }
-  const row = code.code ? (code.place.y - ROWS_TOP) / ROW_STEP : -1;
-  let { edition } = await readEdition((code.code ? every.filter((r) => Math.abs(r - row) <= EDITION_ROWS) : half).map(usual(EDITION_X)));
-  if (edition === 'Unlimited') {
-    // Nothing found: it counts only on a readable card, away from the edge of the usual place, after a look at every row.
-    const whole = code.code && row >= EDGE_ROWS && row < ROWS - EDGE_ROWS ? (await readEdition(every.map(usual(EDITION_X)))).edition : null;
-    edition = whole === 'Unlimited' ? whole : null; // the edition stands beside the code; elsewhere it may be effect text
-  }
-  return { code: code.code, language: code.code ? code.language : null, edition, ...(code.code ? { line: lineOf(code.place) } : {}) };
-}
-
-/** Where the edition can stand on a tilted card: every height whose line to the code is plausible, slanted like that line. */
-function beside(code: Place): Place[] {
-  const run = code.x - EDITION_X, places: Place[] = [];
-  for (let y = ZONE.y; y + ROW_HEIGHT <= ZONE.y + ZONE.height; y += ROW_STEP) {
-    const slope = (code.y - y) / run;
-    if (Math.abs(slope) <= MAX_SLOPE) places.push({ x: EDITION_X, y, slope });
-  }
-  return places;
+  if (!code) return { code: null, language: null, ...(gaps.length ? seen(await readEdition(gaps.slice(0, 3).map((g) => stripOn(printed(g), EDITION_X)))) : { edition: null }) };
+  const { line } = code;
+  let edition = await readEdition([stripOn(line, EDITION_X)]);
+  if (!edition.edition || edition.edition === 'Unlimited') edition = await readEdition([0, -8, 8].map((d) => stripOn(line, EDITION_X, d)));
+  // Nothing found: it counts only where an edition would have been seen, and no text was.
+  const unlimited = edition.edition === 'Unlimited' && line.y >= USUAL.from && line.y <= USUAL.to && Math.abs(line.slope) <= USUAL.slope &&
+    !texts.some((t) => t.left < EDITION_X + STRIP_WIDTH && Math.abs(t.y - line.y - line.slope * ((t.left + t.right) / 2 - REFERENCE_X)) <= SAME_LINE);
+  return { code: code.code, language: code.language, line: lineOf(code.place), ...(unlimited ? { edition: 'Unlimited' as const } : seen(edition)) };
 }
 
 /** The most likely text of a strip, whatever it says. */

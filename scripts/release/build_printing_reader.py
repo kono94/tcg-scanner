@@ -3,7 +3,8 @@
 
 Most of the source model is the output layer for 18,710 mainly Chinese characters. Keeping only the
 Latin ones halves it without touching the network that reads the image. Writes reader.onnx, reader.fp16.onnx
-and reader.json (characters by output index; index 0 is the CTC blank).
+and reader.json (characters by output index; index 0 is the CTC blank). The text detector that finds the lines to
+read (PP-OCRv6 tiny, detector-source.onnx) is only converted to half precision: text-detector.fp16.onnx.
 """
 import argparse
 import hashlib
@@ -42,9 +43,12 @@ def main():
     onnx.checker.check_model(model)
     onnx.save(model, args.folder / 'reader.onnx')
     onnx.save(convert_float_to_float16(model, keep_io_types=True), args.folder / 'reader.fp16.onnx')
-    sha = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(args.folder.glob('*.onnx'))}
+    onnx.save(convert_float_to_float16(onnx.load(args.folder / 'detector-source.onnx'), keep_io_types=True), args.folder / 'text-detector.fp16.onnx')
+    readers = ('source.onnx', 'reader.onnx', 'reader.fp16.onnx', 'detector-source.onnx', 'text-detector.fp16.onnx')
+    sha = {name: hashlib.sha256((args.folder / name).read_bytes()).hexdigest() for name in readers}
     (args.folder / 'reader.json').write_text(json.dumps({
-        'schema_version': 1, 'source': 'PP-OCRv6_rec_small (PaddleOCR, Apache-2.0; ONNX from rapidocr 3.10.1)', 'sha256': sha,
+        'schema_version': 1, 'source': 'PP-OCRv6_rec_small (PaddleOCR, Apache-2.0; ONNX from rapidocr 3.10.1)',
+        'detector_source': 'PP-OCRv6_det_tiny (PaddleOCR, Apache-2.0; ONNX from RapidAI/RapidOCR on ModelScope)', 'sha256': sha,
         'height': 48, 'characters': [chars[i] for i in keep]}, ensure_ascii=False, indent=1) + '\n')
     print(json.dumps({'classes': len(keep), **{p.name: p.stat().st_size for p in args.folder.glob('*.onnx')}}))
 

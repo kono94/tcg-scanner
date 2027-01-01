@@ -249,7 +249,7 @@ reload a connected phone. Capture/page breadcrumbs carry what is alive on the UI
 (display crops, still image, batch backlog); WebKit exposes no heap size.
 
 "Share scans to improve recognition" (Settings → Advanced, **on by default**, can be turned off) POSTs each
-capture with at least one detected card (JPEG plus detections) to `/api/capture`, and each user
+capture with at least one detected card (JPEG plus detections, browser and how many milliseconds reading the previous cards took) to `/api/capture`, and each user
 correction (crop plus decision) to `/api/feedback`. The dev server stores them under
 `datasets/sources/phone/{captures,feedback}/<date>/` (automated runs: `runs/*-tests/`); a deployment
 sends them to the upload service on the VPS ([deploy/README.md](../deploy/README.md)).

@@ -82,6 +82,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   background: rgba(15, 14, 13, .84); color: #EDE9E3; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
   transform: translateY(calc(100% + 16px)); opacity: 0; transition: transform .22s cubic-bezier(.2, .8, .2, 1), opacity .18s; pointer-events: none; }
 .loupe.show { transform: none; opacity: 1; }
+.loupe.reading.show { transition-delay: .15s; } /* a quick reading does not flash the panel */
 .loupe .lk, .loupe .s4 .d { color: #A49D93; }
 .loupe .s4 { color: #6E6961; }
 .loupe .s4.done { color: #A49D93; } .loupe .s4.done .m { background: #A49D93; border-color: #A49D93; }

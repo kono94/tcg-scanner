@@ -41,7 +41,7 @@ def read_cards(job) -> list[dict]:
     rows = [i for i, x in enumerate(bundle['gallery_identities']) if x in known]
     gallery, ids = gallery[rows].astype(np.float32), [bundle['gallery_identities'][i] for i in rows]
     encoder = session(args.bundle / 'encoder.fp16.onnx')
-    reader = printing.PrintingReader(session(args.reader), json.loads((args.reader.parent / 'reader.json').read_text())['characters'])
+    reader = printing.PrintingReader(session(args.reader), json.loads((args.reader.parent / 'reader.json').read_text())['characters'], session(args.detector) if args.detector.exists() else None)
     out = []
     for label in cards:
         image, quad = cv2.imread(str(args.captures / label['capture'])), np.float32(label['quad'])
@@ -72,6 +72,7 @@ def main():
     parser.add_argument('--captures', type=Path, default=ROOT / 'datasets/sources/phone/captures/2026-12-25')
     parser.add_argument('--bundle', type=Path, default=ROOT / 'web/public/bundle')
     parser.add_argument('--reader', type=Path, default=ROOT / 'models/printing-reader/reader.fp16.onnx')
+    parser.add_argument('--detector', type=Path, default=ROOT / 'models/printing-reader/text-detector.fp16.onnx', help='text detector; without it only the gaps are read')
     parser.add_argument('--split', default='development', help='development, or test (use once per finished change)')
     parser.add_argument('--workers', type=int, default=4)
     args = parser.parse_args()
@@ -87,8 +88,6 @@ def main():
                         'wrong': sum(read(r) not in (None, truth(r)) for r in labelled), 'open': sum(read(r) is None for r in labelled)}
     traps = [r for r in rows if r['trap']]
     report['trap'] = {'cards': len(traps), 'accepted': sum(r['trap']['key'] is not None for r in traps)}
-    wide = [r for r in rows if r['read'].get('wide')]
-    report['wide'] = {'read': len(wide), 'traps_accepted': sum(bool(r['trap']['key'] and r['trap'].get('wide')) for r in traps)}
     report['strips_per_card'] = round(sum(r['strips'] for r in rows) / len(rows), 1)
     report['median_seconds'] = round(sorted(r['seconds'] for r in rows)[len(rows) // 2], 2)
     print(json.dumps(report, indent=1))

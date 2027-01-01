@@ -1074,7 +1074,7 @@ export class App {
       void uploadCapture(jpeg, { captureSize: size, quads: quads.map((q) => q.map((p) => [+p[0].toFixed(1), +p[1].toFixed(1)])), scores: scores.map((x) => +x.toFixed(3)),
         bundleVersion: this.manifest.version, cameraMock: provenance?.cameraMock ?? !!this.camera?.mock, workflow, page,
         captureId: provenance?.captureId ?? String(captureId), sessionId: provenance?.sessionId ?? currentSession(),
-        sourceVisitId: this.sourceVisitId, userAgent: navigator.userAgent, provider: this.recognizer.status.provider });
+        sourceVisitId: this.sourceVisitId, userAgent: navigator.userAgent, provider: this.recognizer.status.provider, readTimes: this.recognizer.readTimes.splice(0) });
     } catch (err) {
       trace('capture-upload', { error: (err as Error).message });
     }

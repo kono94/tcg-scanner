@@ -631,11 +631,11 @@ export class View {
     this.renderCamera(s, captured, catalog);
     const geo = this.geometry(page);
     presenter.update(page.instances.map((i) => ({
-      // The crop goes to its slot once matched; reading it is shown there and in the title.
+      // The crop goes to its slot once matched; the panel shows the reading by itself.
       id: i.id, working: i.step !== null && i.step !== 'read', startedAt: i.startedAt,
       settledAt: i.matchedAt ?? i.settledAt, hasCrop: i.crop !== null,
     })), s.now, geo);
-    this.renderLoupe(s, catalog, presenter);
+    this.renderLoupe(s, presenter);
     this.renderStrip(s, catalog, presenter);
     this.renderFlights(s, presenter, geo);
     this.renderButtons(s, captured, catalog);
@@ -934,27 +934,28 @@ export class View {
     };
   }
 
-  /** Processing panel: shown only while a card is slow enough to be in focus; otherwise hidden. */
-  private renderLoupe(s: AppSnapshot, catalog: Catalog, presenter: Presenter) {
+  /** Processing panel: shown only while a card is slow enough to be in focus or is being read; otherwise hidden. */
+  private renderLoupe(s: AppSnapshot, presenter: Presenter) {
     const page = s.page;
-    const focus = presenter.focus ? page.instances.find((i) => i.id === presenter.focus) : undefined;
+    const focus = page.instances.find((i) => i.id === presenter.focus) ?? page.instances.find((i) => i.step === 'read');
     const working = !!focus && (focus.state === 'recognizing' || focus.state === 'verifying');
     this.loupe.classList.toggle('show', working && !s.expanded);
     if (!focus || !working) return;
-    const steps: readonly Step[] = ['rectify', 'embed', 'search', 'verify'];
+    const reading = focus.step === 'read', landed = reading || presenter.focusLanded;
+    this.loupe.classList.toggle('reading', reading);
+    const steps: readonly Step[] = ['rectify', 'embed', 'search', 'verify', 'read'];
     const k = steps.indexOf(focus.step ?? 'rectify');
-    const key = `focus|${focus.id}|${focus.revision}|${focus.step}|${presenter.focusLanded}`;
+    const key = `focus|${focus.id}|${focus.revision}|${focus.step}|${landed}`;
     if (key === this.loupeKey) return;
     this.loupeKey = key;
     this.loupe.textContent = '';
     const crop = el('div', 'lcrop');
-    crop.append(cropCanvas(focus.crop, 72, 101, presenter.focusLanded ? '' : 'pending'));
+    crop.append(cropCanvas(focus.crop, 72, 101, landed ? '' : 'pending'));
     if (focus.step === 'embed') crop.append(el('div', 'grid'), el('div', 'scanb'));
     const body = el('div', 'lbody');
-    body.append(el('div', 'lk', `Card ${focus.number} of ${page.instances.length} · taking longer`));
-    body.append(el('div', 'lname', 'Checking…'));
+    body.append(el('div', 'lk', `Card ${focus.number} of ${page.instances.length}${reading ? '' : ' · taking longer'}`));
+    body.append(el('div', 'lname', reading ? 'Reading the card…' : 'Checking…'));
     const list = el('div', 'sub4');
-    void catalog;
     steps.forEach((step, i) => {
       const row = el('div', `s4 ${i < k ? 'done' : i === k ? 'on' : ''}`);
       row.append(el('span', 'm'), document.createTextNode(step[0].toUpperCase() + step.slice(1)));

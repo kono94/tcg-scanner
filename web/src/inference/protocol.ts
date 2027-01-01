@@ -26,6 +26,8 @@ export interface BundleManifest {
   gallery: { path: string; rows: number; dimension: number; dtype: string };
   /** Reads set code and edition (Yu-Gi-Oh!); loaded on first use. Absent: printings stay open. */
   printing?: ModelVariant & { characters: string[] };
+  /** Finds the texts on the card that `printing` reads; loaded on first use. Absent: only the card's frame shows where they are. */
+  textDetector?: ModelVariant;
   /** 1st Edition stamp of old Pokémon cards. Absent: their edition stays open. */
   stamp?: StampTemplate;
   /** Finds the set logo on reverse holos of the later EX sets; loaded on first use. Absent: their finish stays open. */

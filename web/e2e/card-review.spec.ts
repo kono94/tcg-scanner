@@ -5,8 +5,8 @@ const SUPER = 'yugioh:en:EEN-EN024:SR', ULTIMATE = 'yugioh:en:EEN-EN024:UtR', DA
 const quote = (amount: number, first: number) => ({ amount, basis: 'cardmarket:avg30', finish: 'Unlimited', finishes: { '1st Edition': { amount: first } } });
 const shots = process.env.SHOTS_DIR;
 
-/** `editions`: what the reader says about the edition of each card; the detector finds that many cards. */
-async function scan(page: Page, editions: (string | null)[]) {
+/** `editions`: what the reader says about the edition of each card, after `readMs`; the detector finds that many cards. */
+async function scan(page: Page, editions: (string | null)[], readMs = 0) {
   await page.addInitScript(() => {
     localStorage.setItem('tcg-test-run', '1');
     localStorage.setItem('tcg-scanner-settings-v1', JSON.stringify({ mode: 'manual', games: ['yugioh'], rev: 4 }));
@@ -17,7 +17,7 @@ async function scan(page: Page, editions: (string | null)[]) {
   await page.goto('/?mock=4QxpRG4E6d0-312-324.webm');
   const button = page.getByRole('button', { name: 'Scan now' });
   await expect(button).toBeEnabled({ timeout: 60000 });
-  await page.evaluate((editions) => {
+  await page.evaluate(({ editions, readMs }) => {
     const r = (window as any).tcgDebug.recognizer, detect = r.detect.bind(r), recognize = r.recognize.bind(r);
     let n = 0;
     r.detect = async (...args: unknown[]) => {
@@ -27,8 +27,8 @@ async function scan(page: Page, editions: (string | null)[]) {
       return { ...found, quads, boxes: quads.map(([[x, y]]) => ({ cx: x + w * 0.45, cy: y + h / 2, w: w * 0.9, h, angle: 0, score: 0.9 })) };
     };
     r.recognize = async (...args: unknown[]) => ({ ...await recognize(...args), quality: { shortSide: 600, glare: 0 }, hits: [{ identity: 'yugioh:en:78004197', row: 0, score: 0.9 }] });
-    r.readPrinting = async () => ({ code: 'EEN-DE024', language: 'de', edition: editions[n++], line: 0.72 });
-  }, editions);
+    r.readPrinting = async () => { await new Promise((done) => setTimeout(done, readMs)); return { code: 'EEN-DE024', language: 'de', edition: editions[n++], line: 0.72 }; };
+  }, { editions, readMs });
   await button.click();
 }
 const fact = (page: Page, name: string) => page.locator(`.viewer .f-${name}`);
@@ -150,4 +150,31 @@ test('a scan can be dropped without saving it', async ({ page }) => {
   await expect(page.getByText('Scan dropped, nothing saved')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Scan now' })).toBeEnabled();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('tcg-scanner-collection-v1') ?? '[]').length)).toBe(0);
+});
+
+test('the progress panel stays up while the card is read', async ({ page }) => {
+  await scan(page, [null], 2500);
+  const panel = page.locator('.loupe.show');
+  await expect(panel).toContainText('Reading the card…', { timeout: 60000 });
+  await expect(panel.locator('.s4')).toHaveText(['Rectify', 'Embed', 'Search', 'Verify', 'Read']);
+  await expect(panel.locator('.s4.done')).toHaveCount(4);
+  await expect(panel.locator('.s4.on')).toHaveText('Read');
+  await page.waitForTimeout(600);
+  if (shots) await page.screenshot({ path: `${shots}/r0-reading.png` });
+  await expect(page.getByRole('dialog', { name: 'Card 1', exact: true })).toBeVisible();
+  await expect(panel).toHaveCount(0);
+});
+
+test('a shared scan carries the reading times of the scans before it', async ({ page }) => {
+  const sent: any[] = [];
+  await page.route('**/api/capture?*', (r) => { sent.push(JSON.parse(new URL(r.request().url()).searchParams.get('meta')!)); return r.fulfill({ status: 204 }); });
+  await scan(page, [null]);
+  await expect.poll(() => sent.length, { timeout: 60000 }).toBe(1);
+  expect(sent[0].device.read_ms_since_last_upload).toEqual([]);
+  await expect(page.getByRole('dialog', { name: 'Card 1', exact: true })).toBeVisible({ timeout: 60000 });
+  await page.evaluate(() => (window as any).tcgDebug.recognizer.readTimes.push(740));
+  await page.getByRole('button', { name: 'Drop this scan' }).click();
+  await page.getByRole('button', { name: 'Scan now' }).click();
+  await expect.poll(() => sent.length, { timeout: 60000 }).toBe(2);
+  expect(sent[1].device.read_ms_since_last_upload).toEqual([740]);
 });

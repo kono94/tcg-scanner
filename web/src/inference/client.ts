@@ -44,6 +44,8 @@ export class WorkerRecognizer implements Recognizer {
   private readings = new Map<number, Pending<PrintingReading | null>>();
   private encodes = new Map<number, Pending<Blob>>();
   private nextCrop = 1;
+  /** Milliseconds each reading of a card took, until they are sent with the next shared capture. */
+  readTimes: number[] = [];
   status: RuntimeStatus = { stage: 'loading', detail: 'Starting', provider: null };
   private downloads = new Map<string, { loaded: number; total: number }>();
   /** Called when the worker dies (e.g. out of memory); the page cannot recover without a reload. */
@@ -100,6 +102,7 @@ export class WorkerRecognizer implements Recognizer {
         this.extracts.get(m.requestId)?.resolve(m);
         this.extracts.delete(m.requestId);
       } else if (m.type === 'printing-read') {
+        if (this.readTimes.push(m.ms) > 50) this.readTimes.shift();
         this.readings.get(m.requestId)?.resolve(m.reading);
         this.readings.delete(m.requestId);
       } else if (m.type === 'encoded') {

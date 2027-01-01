@@ -358,13 +358,17 @@ def main():
         vectors.tofile(staging / 'gallery.f16')
         report['gallery'] = {**report['gallery'], 'rows': len(vectors), 'sha256': sha256_file(staging / 'gallery.f16'),
                              'bytes': (staging / 'gallery.f16').stat().st_size}
-    printing = None
+    printing = text_detector = None
     if args.printing_reader.exists():
         info = json.loads((args.printing_reader / 'reader.json').read_text())
         shutil.copy2(args.printing_reader / 'reader.fp16.onnx', staging / 'reader.fp16.onnx')
         printing = {'path': 'reader.fp16.onnx', 'sha256': sha256_file(staging / 'reader.fp16.onnx'), 'source': info['source'], 'characters': info['characters']}
         if printing['sha256'] != info['sha256']['reader.fp16.onnx']:
             raise ValueError('printing reader differs from its reader.json')
+        shutil.copy2(args.printing_reader / 'text-detector.fp16.onnx', staging / 'text-detector.fp16.onnx')
+        text_detector = {'path': 'text-detector.fp16.onnx', 'sha256': sha256_file(staging / 'text-detector.fp16.onnx'), 'source': info['detector_source']}
+        if text_detector['sha256'] != info['sha256']['text-detector.fp16.onnx']:
+            raise ValueError('text detector differs from reader.json')
     reverse_models = {}
     for field, name in REVERSE_READERS.items():
         record = args.printing_reader / f'{name}.json'
@@ -399,6 +403,7 @@ def main():
         components[f'{name}_fp16'] = variant['sha256']
     if printing:
         components['printing'] = printing['sha256']
+        components['textDetector'] = text_detector['sha256']
     if stamp:
         components['stamp'] = sha256_file(stamp_path)
     for field, variant in reverse_models.items():
@@ -425,6 +430,7 @@ def main():
         'games': sorted({c['game'] for c in cards}),
         **({'logos': logos} if logos else {}),
         **({'printing': printing} if printing else {}),
+        **({'textDetector': text_detector} if text_detector else {}),
         **({'stamp': {k: stamp[k] for k in ('contract', 'width', 'height', 'template')}} if stamp else {}),
         **reverse_models,
         **({'enrolled': enrolled_info} if enrolled_info else {}),

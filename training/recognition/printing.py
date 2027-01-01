@@ -1,11 +1,10 @@
 """Read which printing a Yu-Gi-Oh! card is: score the known printings of the matched artwork on the image.
 
-Contract `yugioh-printing-v2`, shared with web/src/recognition/printing.ts:
+Contract `yugioh-printing-v3`, shared with web/src/recognition/printing.ts:
 - the card is warped to 900 x 1257 (bicubic); only its zone x 30-900, y 690-1046 is kept, as JPEG quality 95;
-- code lines are 40 px strips at x 520-860, edition lines at x 30-370, 18 rows in steps of 10 from y 836;
-- without a code there, a readable code counts wherever it stands (wrong corners, tilted card): strips at x 560-900
-  over the whole zone, slanted both ways, more of them showing it than another complete code; the edition then
-  on a line of plausible slant beside it, never Unlimited;
+- print_line.py finds where code and edition can stand: short texts of the text detector, then the gaps between
+  picture frame and text box; only there strips of 340 x 40 px are read, slanted like the line, until a code is found;
+- the edition is read at the left end of the line of the code;
 - each strip is resized to 48 px height and read by the CTC model of scripts/release/build_printing_reader.py;
 - every printed form of every candidate code gets its CTC log likelihood; the best strip counts.
 
@@ -19,13 +18,19 @@ import re
 
 import numpy as np
 
+from training.recognition.print_line import REFERENCE_X, gaps, text_boxes
+
 CARD = (900, 1257)
 ZONE = (30, 690, 870, 356)  # x, y, width, height on the warped card
-ROWS, ROWS_TOP, ROW_STEP, ROW_HEIGHT = 18, 836, 10, 40
-CODE_X = (520, 860)
-EDITION_X = (30, 370)
-WIDE_X, WIDE_STEP, SLOPES, NEAR_SLOPES = (560, 900), 20, (-0.07, 0.07), (-0.14, -0.07, 0, 0.07, 0.14)
-MAX_SLOPE = 0.17  # a line this steep at most connects the code and its edition
+STRIP_WIDTH, ROW_HEIGHT = 340, 40
+EDITION_X = 30
+CODE_WIDTH, CODE_FROM = (70, 270), 520  # a detected text this wide whose middle lies right of CODE_FROM can be the code
+# Gaps to read and how: (which, left edge of the strip, offsets), tried in this order while the code is open.
+GAP_STAGES = ((slice(0, 3), 540, (0,)), (slice(0, 3), 560, (-5, 5)), (slice(3, 6), 540, (0,)))
+# A code that is nearly accepted is read again closely around its strip: shifts of left edge, height and slope.
+NEARLY, CLOSER = 10.0, ((-20, 0, 0), (-40, 0, 0), (0, -3, 0), (0, 3, 0), (-20, 0, -0.03), (-20, 0, 0.03))
+PRINT_OFFSET = -3  # the print stands a little above the middle of the gap
+SAME_LINE = 10
 MIN_MARGIN = 2.0
 MAX_GAP = 5.0
 CODE = re.compile(r'([A-Z0-9]+)-([A-Z]{1,2})?((?:SE|S|T)?\d+)$')
@@ -41,10 +46,8 @@ EDITIONS = {'1st Edition': ('1. Auflage', '1st Edition', '1 Edition'), 'Limited'
 EDITION_GAP = {'1st Edition': 5.0, 'Limited': 24.0}
 # Unlimited cards print nothing: only a line on which every edition text is this unlikely counts.
 UNLIMITED_GAP = {'1st Edition': 16.0, 'Limited': 40.0}
-# ... and only when the code lies this many rows inside the searched area: next to it the edition may be cut off.
-EDGE_ROWS = 2
-# The edition is printed at the height of the code; a tilted outline moves it by a few rows.
-EDITION_ROWS = 3
+# ... and only on a card whose line is where a card with right corners has it; elsewhere the edition may be cut off.
+USUAL_LINE, USUAL_SLOPE = (876, 1006), 0.08
 
 
 def split_code(code: str) -> tuple[str, str, str] | None:
@@ -86,33 +89,29 @@ def ctc_scores(log_probs: np.ndarray, sequences: list[list[int]]) -> np.ndarray:
     return np.logaddexp(a[rows, ends], a[rows, ends - 1])
 
 
-def beside(code: tuple) -> list[tuple]:
-    """Where the edition can stand on a tilted card: every height whose line to the code is plausible, slanted like it."""
-    run = code[0][0] - EDITION_X[0]
-    tops = range(ZONE[1], ZONE[1] + ZONE[3] - ROW_HEIGHT + 1, ROW_STEP)
-    return [(EDITION_X, top, (code[1] - top) / run) for top in tops if abs(code[1] - top) <= MAX_SLOPE * run]
+def strip_on(line: tuple[float, float], left: int, offset: float = 0) -> tuple[int, int, float]:
+    """The strip (left, top in its middle, slope) whose middle runs along a line."""
+    return left, int(np.floor(line[0] + offset - ROW_HEIGHT / 2 + line[1] * (left + STRIP_WIDTH / 2 - REFERENCE_X) + 0.5)), line[1]
 
 
 class PrintingReader:
-    def __init__(self, session, characters: list[str]):
+    def __init__(self, session, characters: list[str], detector=None):
+        self.detector = detector
         self.session, self.input = session, session.get_inputs()[0].name
         self.index, self.characters = {c: i for i, c in enumerate(characters)}, characters
 
     def strips(self, zone_bgr: np.ndarray, places: list[tuple]) -> np.ndarray:
-        """Log probabilities (strip, time, character) of places (columns, top on the card, slope)."""
+        """Log probabilities (strip, time, character) of places (left, top in the middle, slope)."""
         import cv2
+        width = round(STRIP_WIDTH * 48 / ROW_HEIGHT)
+        u = np.clip((np.arange(width) + 0.5) * STRIP_WIDTH / width - 0.5, 0, STRIP_WIDTH - 1)
+        level = np.clip((np.arange(48) + 0.5) * ROW_HEIGHT / 48 - 0.5, 0, ROW_HEIGHT - 1)[:, None]
 
-        def strip(columns, top, slope):
-            length, x0, y0 = columns[1] - columns[0], columns[0] - ZONE[0], top - ZONE[1]
-            width = round(length * 48 / ROW_HEIGHT)
-            if not slope:
-                return cv2.resize(zone_bgr[y0:y0 + ROW_HEIGHT, x0:x0 + length], (width, 48), interpolation=cv2.INTER_LINEAR)
-            u = np.clip((np.arange(width) + 0.5) * length / width - 0.5, 0, length - 1)
-            v = np.clip((np.arange(48) + 0.5) * ROW_HEIGHT / 48 - 0.5, 0, ROW_HEIGHT - 1)[:, None] + slope * (u - (length - 1) / 2)
-            return cv2.remap(zone_bgr, np.broadcast_to(u + x0, v.shape).astype(np.float32), (v + y0).astype(np.float32), cv2.INTER_LINEAR,
+        def strip(left, top, slope):
+            v = level + slope * (u - (STRIP_WIDTH - 1) / 2) + top - ZONE[1]
+            return cv2.remap(zone_bgr, np.broadcast_to(u + left - ZONE[0], v.shape).astype(np.float32), v.astype(np.float32), cv2.INTER_LINEAR,
                              borderMode=cv2.BORDER_REPLICATE)
-        x = [strip(*p) for p in places]
-        x = (np.stack(x).astype(np.float32) / 255 - 0.5) / 0.5
+        x = (np.stack([strip(*p) for p in places]).astype(np.float32) / 255 - 0.5) / 0.5
         return np.log(np.maximum(self.session.run(None, {self.input: x.transpose(0, 3, 1, 2)})[0], 1e-7)).astype(np.float64)
 
     def free_text(self, strip: np.ndarray) -> str:
@@ -129,44 +128,52 @@ class PrintingReader:
         memo = {} if memo is None else memo
 
         def strips(places):
-            missing = [p for p in places if p not in memo]
+            missing = [p for p in dict.fromkeys(places) if p not in memo]
             if missing:
                 memo.update(zip(missing, self.strips(zone_bgr, missing)))
             return np.stack([memo[p] for p in places])
-
-        def usual(columns, rows):
-            return strips([(columns, ROWS_TOP + r * ROW_STEP, 0) for r in rows])
-        every, half = list(range(ROWS)), list(range(0, ROWS, 2))
-        # Every second row first; the ones between only while the code is open.
-        code = self.read_code(usual(CODE_X, half), half, codes)
-        if codes and not code['code']:
-            code = self.read_code(usual(CODE_X, every), every, codes)
-        if any(map(printed_forms, codes)) and not code['code']:
-            # First above the usual place, where a tilted card has it, then everywhere, then closely around the best spot.
-            wide = [(WIDE_X, top, slope) for top in range(ZONE[1], ZONE[1] + ZONE[3] - ROW_HEIGHT - 11, WIDE_STEP) for slope in SLOPES]
-            for stage in range(3):
-                places = [p for p in wide if p[1] < ROWS_TOP] if stage == 0 else wide
-                if stage == 2:
-                    top = found['row'][1]
-                    near = [(WIDE_X, y, slope) for y in (top - ROW_STEP, top, top + ROW_STEP) if y >= ZONE[1] for slope in NEAR_SLOPES]
-                    places = wide + [p for p in near if p not in wide]
-                found = self.read_code(strips(places), places, codes, anywhere=True)
-                if found['code']:
-                    edition = self.read_edition(strips(beside(found.pop('row'))))
-                    return {**found, **edition, 'edition': None if edition['edition'] == 'Unlimited' else edition['edition'], 'wide': True}
-        row = code.pop('row')
-        rows = [r for r in every if abs(r - row) <= EDITION_ROWS] if code['code'] else half
-        edition = self.read_edition(usual(EDITION_X, rows))
+        texts = text_boxes(self.detector, zone_bgr, ZONE[:2]) if self.detector else []
+        lines = gaps(zone_bgr, ZONE[:2])
+        code, line = {'code': None, 'key': None, 'language': None}, None
+        if any(map(printed_forms, codes)):
+            tried: dict[tuple, tuple[float, float]] = {}  # strip -> its line
+            for left, right, height, slope in texts:
+                middle = (left + right) / 2
+                if CODE_WIDTH[0] <= right - left <= CODE_WIDTH[1] and middle > CODE_FROM and abs(slope) < 0.25:
+                    own = (height + slope * (REFERENCE_X - middle), slope)
+                    # The gap around a text knows its slope better than the short text itself.
+                    near = next((g for g in lines if abs(g[0] + PRINT_OFFSET - own[0]) <= SAME_LINE), None)
+                    tried[strip_on(own, int(np.floor(min(560, max(480, middle - STRIP_WIDTH / 2)))))] = (near[0] + PRINT_OFFSET, near[1]) if near else own
+            stages = [{}, *({strip_on(g, left, PRINT_OFFSET + d): (g[0] + PRINT_OFFSET, g[1]) for g in lines[which] for d in offsets}
+                            for which, left, offsets in GAP_STAGES)]
+            for stage in stages:
+                tried = {**stage, **tried}
+                if tried:
+                    code = self.read_code(strips(list(tried)), list(tried), codes)
+                if not code['code'] and code.get('gap') is not None and code['gap'] <= NEARLY and code['margin'] >= MIN_MARGIN:
+                    left, top, slope = code['row']
+                    tried.update({(left + x, top + y, slope + turn): tried[code['row']] for x, y, turn in CLOSER})
+                    code = self.read_code(strips(list(tried)), list(tried), codes)
+                if code['code']:
+                    line = tried[code['row']]
+                    break
+        if not line:
+            edition = self.read_edition(strips([strip_on(g, EDITION_X, PRINT_OFFSET) for g in lines[:3]]))
+            return {**code, **edition, 'edition': None if edition['edition'] == 'Unlimited' else edition['edition']}
+        edition = self.read_edition(strips([strip_on(line, EDITION_X)]))
+        if edition['edition'] in (None, 'Unlimited'):
+            edition = self.read_edition(strips([strip_on(line, EDITION_X, d) for d in (0, -8, 8)]))
         if edition['edition'] == 'Unlimited':
-            # Nothing found: it counts only on a readable card, away from the zone's edge, after a look at every row.
-            inside = code['code'] is not None and EDGE_ROWS <= row < ROWS - EDGE_ROWS
-            edition = self.read_edition(usual(EDITION_X, every)) if inside else {**edition, 'edition': None}
-            if edition['edition'] != 'Unlimited':  # the edition stands beside the code; elsewhere it may be effect text
+            # Nothing found: it counts only where an edition would have been seen, and no text was.
+            usual = USUAL_LINE[0] <= line[0] <= USUAL_LINE[1] and abs(line[1]) <= USUAL_SLOPE
+            text = any(left < EDITION_X + STRIP_WIDTH and abs(height - line[0] - line[1] * ((left + right) / 2 - REFERENCE_X)) <= SAME_LINE
+                       for left, right, height, _ in texts)
+            if not usual or text:
                 edition['edition'] = None
         return {**code, **edition}
 
-    def read_code(self, strips: np.ndarray, rows: list, codes: list[str], anywhere: bool = False) -> dict:
-        result = {'code': None, 'key': None, 'language': None, 'margin': None, 'gap': None, 'row': 0}
+    def read_code(self, strips: np.ndarray, places: list, codes: list[str]) -> dict:
+        result = {'code': None, 'key': None, 'language': None, 'margin': None, 'gap': None, 'row': None}
         forms = {form: (printing_key(code), region) for code in codes for form, region in printed_forms(code).items()}
         if not forms:
             return result
@@ -177,13 +184,13 @@ class PrintingReader:
         peak = scores.max(0)
         margin = top - max((s for s, n in zip(peak, names) if forms[n][0] != key), default=-1e9)
         gap = strips[strip].max(1).sum() - top
-        result.update(margin=float(margin), gap=float(gap), row=rows[strip], best=names[best])
-        # A strip that cuts a code in half can fit another one. Where the place is not known, the strips that show
-        # it must outnumber those that show a complete other code.
+        result.update(margin=float(margin), gap=float(gap), row=places[strip], best=names[best])
+        # A strip that cuts a code in half can fit another one: the strips that show it must outnumber those that show
+        # a complete other code.
         own = [i for i, n in enumerate(names) if forms[n][0] == key]
         same, spelled = scores[:, own].max(1), {names[i].translate(ALIKE) for i in own}
         shown = strips.max(2).sum(1) - same <= MAX_GAP
-        clear = not anywhere or shown.sum() > sum(
+        clear = shown.sum() > sum(
             bool(COMPLETE.match(t)) and t.translate(ALIKE) not in spelled for t in map(self.free_text, strips[~shown]))
         if margin >= MIN_MARGIN and gap <= MAX_GAP and clear:
             language = REGION_LANGUAGE[region]

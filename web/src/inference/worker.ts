@@ -11,6 +11,7 @@ import { NUMBER_CARD, NUMBER_INPUT, NUMBER_REGION, numberTensor, readNumber } fr
 import { PATTERN_CARD, PATTERN_INPUT, patternTensor, reverseFromPattern } from '../recognition/foil-pattern';
 import { LOGO_INPUT, LOGO_REGION, logoTensor, reverseFromLogo } from '../recognition/set-logo';
 import { STAMP_CARD, stampReader, stampRegion } from '../recognition/stamp';
+import { DETECTOR_INPUT, detectorTensor, gaps, textBoxes } from '../recognition/print-line';
 import { CARD, combineReadings, INPUT, readPrinting, stripTensor, ZONE, type PrintingReading, type Strip } from '../recognition/printing';
 import type { BundleManifest, FromWorker, Provider, Quality, ToWorker } from './protocol';
 
@@ -351,7 +352,7 @@ function onDemand(variant: () => { path: string }): () => Promise<ort.InferenceS
     return session;
   };
 }
-const printingReader = onDemand(() => manifest!.printing!), setLogoModel = onDemand(() => manifest!.setLogo!), foilPatternModel = onDemand(() => manifest!.foilPattern!);
+const printingReader = onDemand(() => manifest!.printing!), textDetector = onDemand(() => manifest!.textDetector!), setLogoModel = onDemand(() => manifest!.setLogo!), foilPatternModel = onDemand(() => manifest!.foilPattern!);
 
 let zoneCtx: OffscreenCanvasRenderingContext2D | null = null;
 
@@ -421,8 +422,20 @@ async function readMark(msg: Extract<ToWorker, { type: 'read-mark' }>) {
   post({ type: 'printing-read', requestId: msg.requestId, reading, ms });
 }
 
-const readPixels = (zone: RGBImage, codes: string[]): Promise<PrintingReading> =>
-  readPrinting((places) => runTextModel(stripTensor(zone, places), places.length, INPUT), manifest!.printing!.characters, codes);
+async function readPixels(zone: RGBImage, codes: string[]): Promise<PrintingReading> {
+  let strips = 0;
+  const started = performance.now(), texts = manifest!.textDetector ? textBoxes(await textMap(zone), zone, ZONE) : [], detected = performance.now();
+  const lines = gaps(zone, ZONE), found = performance.now();
+  const reading = await readPrinting((places) => { strips += places.length; return runTextModel(stripTensor(zone, places), places.length, INPUT); }, manifest!.printing!.characters, codes, { texts, gaps: lines });
+  debug('printing-steps', { detectMs: Math.round(detected - started), gapsMs: Math.round(found - detected), readMs: Math.round(performance.now() - found), strips });
+  return reading;
+}
+
+/** Where the text detector sees text, 0..1. */
+async function textMap(zone: RGBImage): Promise<Float32Array> {
+  const session = await textDetector(), { width, height } = DETECTOR_INPUT;
+  return (await session.run({ [session.inputNames[0]]: new ort.Tensor('float32', detectorTensor(zone), [1, 3, height, width]) }))[session.outputNames[0]].data as Float32Array;
+}
 
 /** Log probabilities of `count` strips. */
 async function runTextModel(strips: Float32Array, count: number, size: { width: number; height: number }): Promise<Strip[]> {
