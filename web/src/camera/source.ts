@@ -6,6 +6,10 @@ export interface CameraHandle {
   label: string;
   /** True for the video-file mock; the UI labels it so results are never mistaken for camera tests. */
   mock: boolean;
+  /** Whether the camera light is on; null when the browser cannot switch one. */
+  readonly light: boolean | null;
+  /** Switch the light. It is off while frames are paused, comes back with them, and starts off after suspend(). */
+  setLight(on: boolean): Promise<void>;
   stop(): void;
   /** Pause frame delivery without closing the camera (instant resume, no new permission prompt). */
   setActive(active: boolean): void;
@@ -32,6 +36,10 @@ export async function openCamera(): Promise<CameraHandle> {
   let opening: Promise<void> | null = null;
   const track = stream.getVideoTracks()[0];
   const s = track.getSettings();
+  let light = false, active = true;
+  const canLight = () => !!(stream.getVideoTracks()[0]?.getCapabilities?.() as { torch?: boolean } | undefined)?.torch;
+  // Alone in its request: browsers refuse the light together with size constraints.
+  const applyLight = async (on: boolean) => { await stream.getVideoTracks()[0]?.applyConstraints({ advanced: [{ torch: on } as MediaTrackConstraintSet] }); };
   const handle: CameraHandle = {
     get stream() { return stream; },
     label: `${track.label || 'Camera'} · ${s.width ?? '?'}×${s.height ?? '?'}`,
@@ -39,8 +47,19 @@ export async function openCamera(): Promise<CameraHandle> {
     // Ended also covers a camera the system took away (another app, a call).
     get suspended() { return stream.getVideoTracks().every((t) => t.readyState === 'ended'); },
     stop: () => { wanted = false; end(stream); },
-    suspend: () => { wanted = false; end(stream); },
-    setActive: (active) => stream.getVideoTracks().forEach((t) => { t.enabled = active; }),
+    get light() { return canLight() ? light : null; },
+    setLight: async (on) => {
+      const before = light;
+      light = on;
+      if (active) await applyLight(on).catch((err) => { light = before; throw err; });
+    },
+    suspend: () => { wanted = false; light = false; end(stream); },
+    setActive: (on) => {
+      if (light && !on && active) void applyLight(false).catch(() => {});
+      active = on;
+      stream.getVideoTracks().forEach((t) => { t.enabled = on; });
+      if (light && on) void applyLight(true).catch(() => { light = false; });
+    },
     reopen: async () => {
       wanted = true;
       if (!handle.suspended) return;
@@ -103,6 +122,8 @@ export async function openVideoMock(url: string, name: string): Promise<CameraHa
     stream,
     label: `Test video · ${name} · ${video.videoWidth}×${video.videoHeight}`,
     mock: true,
+    light: null,
+    setLight: async () => {},
     // No hardware to release: a paused test video stays attached.
     suspended: false,
     suspend: () => {},

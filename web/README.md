@@ -152,7 +152,14 @@ scanner acquires it again (`CameraHandle.suspend()/reopen()`, about a second, an
 new permission prompt where the browser does not remember the grant, notably iOS). A failed
 reopen releases the camera and returns Home with the error (no automatic retry). Returning to
 acquisition requires fresh nonblank pixels and resets the stability dwell. Finishing a session,
-hiding or leaving the browser page ends tracks and detaches the video. Test videos have no hardware and are only paused. Model
+hiding or leaving the browser page ends tracks and detaches the video. Test videos have no hardware and are only paused.
+
+The bolt beside **Scan now** switches the camera light (`CameraHandle.setLight`, the `torch` capability). It is shown only
+where the browser reports one. The light is off while a capture is processed or reviewed, comes back with the live
+preview, and starts off after leaving the scanner. Checked with a fake camera, not on phones; light on sleeves and foil
+can cause glare, so switching it on shows a short hint to tilt the card.
+
+Model
 sessions remain independent. Changed on 2026-10-20 from keeping one disabled stream across
 Home/Settings/Collection visits. User-reported on an iPhone (Chrome on iOS, dev server): repeated
 single scans keep the camera without a new permission notice; reopening after Home/Collection

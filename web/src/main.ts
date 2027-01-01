@@ -256,6 +256,12 @@ export class App {
         this.render();
       },
       chooseNone: (id) => { this.recordDecision(id, null, false); this.session.chooseNone(id); this.compare = null; this.render(); },
+      light: (on) => {
+        const say = (text: string) => { this.toast = { text, until: performance.now() + 2600 }; setTimeout(() => this.render(), 2700); };
+        this.camera?.setLight(on).then(() => { if (on) say('Tilt the card so the light does not reflect'); else this.toast = null; },
+          () => say('The light could not be switched')).finally(() => this.render());
+        this.render();
+      },
       expand: (on) => { this.expanded = on; this.render(); },
       retry: (id) => this.session.retry(id),
       skip: (id) => { this.session.skip(id); this.render(); },
@@ -1470,7 +1476,7 @@ export class App {
       countdownMs: this.countdownMs,
       stability: this.stability,
       settings: this.settings,
-      camera: this.camera ? { label: this.camera.label, mock: this.camera.mock } : null,
+      camera: this.camera ? { label: this.camera.label, mock: this.camera.mock, light: this.camera.light } : null,
       hiddenStop: this.hiddenStop,
       collection: this.collection,
       selected: this.selected,

@@ -38,7 +38,8 @@ export interface AppSnapshot {
   countdownMs: number | null;
   stability: StabilityState;
   settings: Settings;
-  camera: { label: string; mock: boolean } | null;
+  /** `light`: whether the camera light is on; null when this camera has none the browser can switch. */
+  camera: { label: string; mock: boolean; light: boolean | null } | null;
   hiddenStop: boolean;
   /** Card open in the viewer (also highlighted in the photo and strip). */
   selected: string | null;
@@ -120,6 +121,7 @@ export interface Handlers {
   /** Batch auto scanning: a manual capture now (bypasses the dwell, not the checks). */
   captureNow(): void;
   settings(): void;
+  light(on: boolean): void;
   theme(): void;
   /** Price series of one version, for its details. */
   priceHistory(id: string): Promise<PriceSeries | null>;
@@ -308,6 +310,7 @@ const ICONS = {
   trend: icon('<path d="M2.5 13.5 7 8.5l3 2.8 5.5-6.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>', 14),
   stack: icon('<rect x="3" y="5" width="9" height="11" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 2.5h7.5a1 1 0 0 1 1 1V13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>'),
   shutter: icon('<circle cx="9" cy="9" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="9" cy="9" r="3.6" fill="currentColor"/>'),
+  light: icon('<path d="M10 2 4.5 10H9l-1 6 5.5-8H9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>'),
   trash: icon('<path d="M3 5h12M7 5V3h4v2M4.5 5l.7 10h7.6l.7-10M7.5 8v4.5M10.5 8v4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'),
   rescan: icon('<path d="M3.5 9a5.5 5.5 0 1 0 1.7-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M3.5 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'),
   expand: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -623,10 +626,7 @@ export class View {
     const captured = !!s.batchFrame || (page.status !== 'empty' && page.captureSize !== null && s.cyclePhase !== 'live');
     if (!captured && this.cam.classList.contains('captured') && page.status === 'empty') this.clearStill();
     // Same zoom as the live preview; full screen shows the whole capture including the hidden border.
-    const zoom = s.expanded ? 1 : PREVIEW_ZOOM;
-    this.stillZoom = zoom;
-    const size = s.batchFrame ?? page.captureSize;
-    this.fit = captured && size ? zoomedFit(size.width, size.height, this.cam.clientWidth, this.cam.clientHeight, zoom) : null;
+    this.stillZoom = s.expanded && s.overlay === 'none' ? 1 : PREVIEW_ZOOM;
     this.renderTop(s, catalog);
     this.renderCamera(s, captured, catalog);
     const geo = this.geometry(page);
@@ -783,7 +783,7 @@ export class View {
 
   private renderCamera(s: AppSnapshot, captured: boolean, catalog: Catalog) {
     const page = s.page;
-    const expanded = captured && s.expanded;
+    const expanded = captured && s.expanded && s.overlay === 'none'; // never over another screen
     // Full screen: rotate the whole photo panel (overlays included) when the photo's
     // orientation differs from the screen's, so a landscape capture fills a portrait phone.
     const size = s.batchFrame ?? s.page.captureSize;
@@ -808,8 +808,10 @@ export class View {
         : aspect && !expanded
           ? `height:${Math.round(Math.min(maxH, Math.max(200, (appW - 2 * parseFloat(getComputedStyle(this.cam).marginLeft || '0')) * aspect)))}px`
           : '';
-      requestAnimationFrame(() => this.redrawStill());
+      this.redrawStill();
     }
+    // After the layout: photo and outlines share the size the panel has now.
+    this.fit = captured && size ? zoomedFit(size.width, size.height, this.cam.clientWidth, this.cam.clientHeight, this.stillZoom) : null;
     this.expandBtn.style.display = captured ? '' : 'none';
     setHtml(this.expandBtn, expanded ? ICONS.shrink : ICONS.expand);
     this.expandBtn.setAttribute('aria-label', expanded ? 'Shrink captured image' : 'Show captured image full screen');
@@ -823,9 +825,9 @@ export class View {
       setTimeout(() => { if (this.lastSweep === s.sweepAt) this.fx.textContent = ''; }, 800);
     }
     // Overlays live only on the captured image; rebuild them only when what they show changed.
-    const camW = this.cam.clientWidth, camH = this.cam.clientHeight;
-    const overlayKey = !captured || !this.fit ? '' : s.batchFrame ? `batch|${s.batchFrame.number}|${s.batchQuads?.length}|${camW}x${camH}|${s.batchSaved?.title}`
-      : `${page.revision}|${camW}x${camH}|${s.selected}|` + page.instances.map((c) => `${c.state}${c.step ? 'r' : ''}${reviewStatus(c, catalog)}`).join(',');
+    const placed = this.fit && `${this.fit.scale}|${this.fit.ox}|${this.fit.oy}`;
+    const overlayKey = !captured || !this.fit ? '' : s.batchFrame ? `batch|${s.batchFrame.number}|${s.batchQuads?.length}|${placed}|${s.batchSaved?.title}`
+      : `${page.revision}|${placed}|${s.selected}|` + page.instances.map((c) => `${c.state}${c.step ? 'r' : ''}${reviewStatus(c, catalog)}`).join(',');
     if (overlayKey === this.overlayKey) return;
     this.overlayKey = overlayKey;
     this.svg.textContent = '';
@@ -1005,7 +1007,7 @@ export class View {
 
   private renderButtons(s: AppSnapshot, captured: boolean, catalog: Catalog) {
     // Right of the main button: the page's card list (after a capture).
-    const listMode = captured && s.page.instances.length > 1;
+    const listMode = captured && !s.batch && s.page.instances.length > 1;
     setHtml(this.themeBtn, ICONS.list);
     this.themeBtn.setAttribute('aria-label', 'All cards on this page');
     this.themeBtn.style.visibility = listMode ? '' : 'hidden';
@@ -1018,7 +1020,6 @@ export class View {
     let label = 'Scan now', disabled = false;
     const batchAuto = !!s.batch && s.settings.mode !== 'manual';
     if (s.batch) {
-      this.themeBtn.style.visibility = 'hidden';
       // Auto scanning: a manual "Scan now" stays available on the left while it runs.
       const manual = batchAuto && s.batchRunning && !!s.camera;
       this.rescanBtn.style.visibility = manual ? '' : 'hidden';
@@ -1033,6 +1034,15 @@ export class View {
       this.rescanBtn.disabled = false;
       this.rescanBtn.onclick = () => this.handlers.rescan();
     }
+    // The same place while the preview is live: the camera light, where there is one.
+    const light = captured || s.cyclePhase !== 'live' || !s.cameraReady ? null : s.camera?.light ?? null;
+    if (light !== null) {
+      setHtml(this.themeBtn, ICONS.light);
+      this.themeBtn.setAttribute('aria-label', 'Light');
+      this.themeBtn.setAttribute('aria-pressed', String(light));
+      this.themeBtn.style.visibility = '';
+      this.themeBtn.onclick = () => this.handlers.light(!light);
+    } else this.themeBtn.removeAttribute('aria-pressed');
     if (!s.camera) label = s.hiddenStop ? 'Resume camera' : 'Choose camera';
     else if (s.batch) {
       const b = s.batch;

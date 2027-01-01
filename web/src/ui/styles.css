@@ -124,6 +124,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 
 .bot { flex: none; margin-top: auto; padding: 4px 16px max(18px, env(safe-area-inset-bottom)); }
 .actions { display: flex; gap: 10px; align-items: center; }
+.icon[aria-pressed="true"] { background: var(--btn); border-color: var(--btn); color: var(--btnInk); }
 .icon { width: 48px; height: 48px; border-radius: 24px; border: 1px solid var(--line2); background: transparent; color: var(--ink); display: flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
 .primary { flex: 1; min-height: 48px; border-radius: 24px; border: 0; background: var(--btn); color: var(--btnInk); font: 700 15px var(--sans); cursor: pointer; padding: 0 16px; }
 .primary:disabled { opacity: .45; cursor: default; }
@@ -212,8 +213,11 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 
 /* Expanded captured image */
 .expand { position: absolute; right: 10px; top: 10px; z-index: 5; width: 40px; height: 40px; border-radius: 20px; border: 0; background: rgba(15, 14, 13, .78); color: #EDE9E3; display: flex; align-items: center; justify-content: center; cursor: pointer; }
-.cam.expanded { position: absolute; inset: 0; margin: 0; z-index: 35; border-radius: 0; min-height: 0; }
-.cam.expanded .chip { top: max(10px, env(safe-area-inset-top)); }
+.cam.expanded { position: absolute; inset: 0; margin: 0; z-index: 38; border-radius: 0; min-height: 0; }
+.cam.expanded .chip, .cam.expanded .expand { top: max(10px, env(safe-area-inset-top)); }
+/* Turned by 90 degrees: the panel's left is the top of the screen, its right the bottom. */
+.cam.expanded.rotated .chip { top: 10px; left: max(12px, env(safe-area-inset-top)); }
+.cam.expanded.rotated .expand { top: 10px; right: max(10px, env(safe-area-inset-bottom)); }
 
 /* Card viewer */
 .viewer { position: absolute; inset: 0; z-index: 40; background: var(--bg); display: flex; flex-direction: column; animation: fade .18s ease-out; }
