@@ -30,6 +30,42 @@ from training.recognition.canonical import canonicalize_card, prepare_encoder_in
 
 
 
+def bake_position_table(model) -> None:
+    """Store the encoder's resized position table as a constant.
+
+    The encoder resizes that table with a bicubic Resize on every run, always to the same result: it depends on the
+    fixed input size only. onnxruntime-web 1.31.1 cannot build the fp16 shader of a bicubic Resize, so WebGPU fails with it.
+    """
+    import onnx
+    import onnxruntime as ort
+    graph = model.graph
+    resize = next((n for n in graph.node if n.op_type == "Resize" and any(a.name == "mode" and a.s == b"cubic" for a in n.attribute)), None)
+    if resize is None:
+        return
+    name = resize.output[0]
+    probe = onnx.ModelProto()
+    probe.CopyFrom(model)
+    probe.graph.output.append(onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT16, None))
+    session = ort.InferenceSession(probe.SerializeToString(), providers=["CPUExecutionProvider"])
+    size = [d.dim_value for d in graph.input[0].type.tensor_type.shape.dim[1:]]
+    pixels = np.random.default_rng(0).normal(size=(2, *size)).astype(np.float32)
+    table, other = (session.run([name], {graph.input[0].name: p})[0] for p in (pixels[:1], pixels))
+    if not np.array_equal(table, other):
+        raise ValueError("The resized table depends on the image; it cannot be stored")
+    graph.node.remove(resize)
+    graph.initializer.append(onnx.numpy_helper.from_array(table, name))
+    while True:  # drop the nodes that only fed the Resize
+        used = {i for n in graph.node for i in n.input} | {o.name for o in graph.output}
+        unused = [n for n in graph.node if not any(o in used for o in n.output)]
+        if not unused:
+            break
+        for node in unused:
+            graph.node.remove(node)
+    used = {i for n in graph.node for i in n.input}
+    for tensor in [t for t in graph.initializer if t.name not in used]:
+        graph.initializer.remove(tensor)
+
+
 def to_fp16(src: Path, dst: Path) -> None:
     import onnx
     from onnxruntime.transformers.float16 import convert_float_to_float16
@@ -41,6 +77,7 @@ def to_fp16(src: Path, dst: Path) -> None:
     last_matmul = max(i for i, n in enumerate(model.graph.node) if n.op_type in ("MatMul", "Conv"))
     tail = [n.name for n in model.graph.node[last_matmul + 1:] if n.name in tail]
     model = convert_float_to_float16(model, keep_io_types=True, node_block_list=tail)
+    bake_position_table(model)
     dst.parent.mkdir(parents=True, exist_ok=True)
     onnx.save(model, str(dst))
 
@@ -178,7 +215,7 @@ def main() -> int:
     encoders = {"fp32": enc32, "fp16": enc16, **({"int8": int8} if int8.exists() else {})}
     report = {
         "schema_version": 1,
-        "conversion": "onnxruntime.transformers.float16, keep_io_types; encoder L2-normalization tail kept float32",
+        "conversion": "onnxruntime.transformers.float16, keep_io_types; encoder L2-normalization tail kept float32, resized position table stored as a constant",
         "models": {p.name: {"sha256": sha256_file(p), "bytes": p.stat().st_size} for p in (enc32, enc16, det32, det16, *([int8] if int8.exists() else []))},
         "fp16_sources": {enc16.name: sha256_file(enc32), det16.name: sha256_file(det32)},
         "encoder": compare_encoders(encoders, args.dataset, ex),

@@ -1,11 +1,13 @@
 // UI-thread side of the inference worker; implements the session's Recognizer interface.
 import { trace } from '../debug';
+import { note } from '../diagnostics';
 import type { RecognitionJob, RecognitionOutput, Recognizer } from '../session/page';
 import type { Hit } from '../recognition/gallery';
 import type { CardMark } from '../recognition/policy';
 import type { PrintingReading } from '../recognition/printing';
 import type { Quad } from '../vision/image';
 import type { OrientedBox } from '../vision/quad';
+import type { PhoneCompute } from './compute';
 import type { BundleManifest, FromWorker, Provider, Quality, RecognitionStep, ToWorker } from './protocol';
 
 export interface ExtractedCrops {
@@ -44,15 +46,15 @@ export class WorkerRecognizer implements Recognizer {
   private readings = new Map<number, Pending<PrintingReading | null>>();
   private encodes = new Map<number, Pending<Blob>>();
   private nextCrop = 1;
-  /** Milliseconds each reading of a card took, until they are sent with the next shared capture. */
-  readTimes: number[] = [];
+  /** What the detector runs on; `status.provider` is for the encoder. */
+  detectorOn: Provider | null = null;
   status: RuntimeStatus = { stage: 'loading', detail: 'Starting', provider: null };
   private downloads = new Map<string, { loaded: number; total: number }>();
   /** Called when the worker dies (e.g. out of memory); the page cannot recover without a reload. */
   onCrash: (message: string) => void = () => {};
   onStatus: (s: RuntimeStatus) => void = () => {};
 
-  constructor(baseUrl: string, private readonly manifest: BundleManifest, identities: string[], preferWebGPU: boolean) {
+  constructor(baseUrl: string, private readonly manifest: BundleManifest, identities: string[], preferWebGPU: boolean, phoneCompute: PhoneCompute = 'single') {
     this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
     let markReady: () => void = () => {};
     let fail: (e: Error) => void = () => {};
@@ -74,10 +76,14 @@ export class WorkerRecognizer implements Recognizer {
         }
       } else if (m.type === 'ready') {
         this.setStatus({ stage: 'ready', detail: 'Ready', provider: m.provider, fallbackReason: m.fallbackReason, loadMs: m.loadMs });
+        this.detectorOn = m.detector;
+        note('ready', { provider: m.provider, detector: m.detector, threads: m.threads, loadMs: Math.round(m.loadMs), downloadedMB: +(m.downloaded / 1e6).toFixed(1), ...(m.fallbackReason ? { reason: m.fallbackReason.slice(0, 200) } : {}) });
         markReady();
       } else if (m.type === 'provider-fallback') {
+        note('fallback', { provider: m.provider, reason: m.reason.slice(0, 200) });
         this.setStatus({ ...this.status, provider: m.provider, fallbackReason: m.reason });
       } else if (m.type === 'detected') {
+        note('detect', { ms: Math.round(m.ms), cards: m.quads.length });
         this.detects.get(m.captureId)?.resolve(m);
         this.detects.delete(m.captureId);
       } else if (m.type === 'step') {
@@ -85,6 +91,7 @@ export class WorkerRecognizer implements Recognizer {
         if (job) job.onStep(m.step, m.crop);
         else m.crop?.close();
       } else if (m.type === 'recognized') {
+        note('recognize', { rectifyMs: Math.round(m.ms.rectify), embedMs: Math.round(m.ms.embed), searchMs: Math.round(m.ms.search) });
         this.jobs.get(key(m))?.resolve(m);
         this.jobs.delete(key(m));
       } else if (m.type === 'debug') {
@@ -102,7 +109,7 @@ export class WorkerRecognizer implements Recognizer {
         this.extracts.get(m.requestId)?.resolve(m);
         this.extracts.delete(m.requestId);
       } else if (m.type === 'printing-read') {
-        if (this.readTimes.push(m.ms) > 50) this.readTimes.shift();
+        note('read', { ms: m.ms, ...m.steps, code: !!m.reading?.code });
         this.readings.get(m.requestId)?.resolve(m.reading);
         this.readings.delete(m.requestId);
       } else if (m.type === 'encoded') {
@@ -110,6 +117,7 @@ export class WorkerRecognizer implements Recognizer {
         this.encodes.delete(m.requestId);
       } else if (m.type === 'error') {
         const err = new Error(m.message);
+        note('error', { message: m.message.slice(0, 200) });
         if (m.requestId !== undefined) {
           this.crops.get(m.requestId)?.reject(err);
           this.crops.delete(m.requestId);
@@ -148,7 +156,7 @@ export class WorkerRecognizer implements Recognizer {
       fail(new Error(message));
       this.onCrash(message);
     };
-    this.worker.postMessage({ type: 'init', baseUrl, manifest, identities, preferWebGPU });
+    this.worker.postMessage({ type: 'init', baseUrl, manifest, identities, preferWebGPU, phoneCompute });
   }
 
   private setStatus(s: RuntimeStatus) {

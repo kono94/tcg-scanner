@@ -13,12 +13,16 @@ import { LOGO_INPUT, LOGO_REGION, logoTensor, reverseFromLogo } from '../recogni
 import { STAMP_CARD, stampReader, stampRegion } from '../recognition/stamp';
 import { DETECTOR_INPUT, detectorTensor, gaps, textBoxes } from '../recognition/print-line';
 import { CARD, combineReadings, INPUT, readPrinting, stripTensor, ZONE, type PrintingReading, type Strip } from '../recognition/printing';
-import type { BundleManifest, FromWorker, Provider, Quality, ToWorker } from './protocol';
+import { detectorFile, dropOldModels, encoderFile, galleryFile, loadModelFile, modelFiles, type ModelFile } from './model-store';
+import type { BundleManifest, FromWorker, Provider, Quality, ReadSteps, ToWorker } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
 
+/** What each model runs on. */
+interface Placement { encoder: Provider; detector: Provider }
+
 interface Models {
-  provider: Provider;
+  on: Placement;
   encoder: ort.InferenceSession;
   detector: ort.InferenceSession;
 }
@@ -46,82 +50,38 @@ const post = (msg: FromWorker, transfer: Transferable[] = []) => self.postMessag
 /** Breadcrumb for the dev crash log (forwarded by the UI thread). */
 const debug = (stage: string, data: Record<string, unknown> = {}) => post({ type: 'debug', stage, data });
 
-async function fetchCached(url: string, cacheName: string, stage: string): Promise<ArrayBuffer> {
-  let cache: Cache | null = null;
-  try {
-    cache = await caches.open(cacheName);
-    const hit = await cache.match(url);
-    if (hit) {
-      const buf = await hit.arrayBuffer();
-      post({ type: 'progress', stage, loaded: buf.byteLength, total: buf.byteLength });
-      return buf;
-    }
-  } catch {
-    cache = null; // Cache Storage can be unavailable (private mode); fetch directly.
-  }
-  const response = await fetch(url);
-  if (!response.ok || !response.body) throw new Error(`Failed to load ${url} (${response.status})`);
-  const total = Number(response.headers.get('content-length')) || undefined;
-  const reader = response.body.getReader();
-  // One buffer when the size is known (no chunk list + copy: big models are tight on phones).
-  let bytes = new Uint8Array(total ?? 0);
-  let loaded = 0, lastPost = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (loaded + value.byteLength > bytes.byteLength) {
-      const grown = new Uint8Array(Math.max(bytes.byteLength * 2, loaded + value.byteLength));
-      grown.set(bytes.subarray(0, loaded));
-      bytes = grown;
-    }
-    bytes.set(value, loaded);
-    loaded += value.byteLength;
-    if (performance.now() - lastPost > 150) {
-      post({ type: 'progress', stage, loaded, total: total ?? loaded });
-      lastPost = performance.now();
-    }
-  }
-  post({ type: 'progress', stage, loaded, total: loaded });
-  const exact = loaded === bytes.byteLength ? bytes : bytes.slice(0, loaded);
-  try { await cache?.put(url, new Response(exact)); } catch { /* quota: run without caching */ }
-  return exact.buffer as ArrayBuffer;
+/** The bundle's folder, the encoder in use, and how many bytes of models came from the server. */
+let base = '', encoderInUse: ModelFile | null = null, downloaded = 0;
+
+async function load(file: ModelFile, stage: string): Promise<ArrayBuffer> {
+  let size = 0;
+  const bytes = await loadModelFile(base, file, (loaded, total) => { size = loaded; post({ type: 'progress', stage, loaded, total }); });
+  downloaded += size;
+  return bytes;
 }
 
-async function dropOldCaches(current: string) {
-  try {
-    for (const name of await caches.keys()) if (name.startsWith('tcg-bundle-') && name !== current) await caches.delete(name);
-  } catch { /* ignore */ }
-}
-
-let modelUrls: { encoder: string; detector: string; cache: string } | null = null;
-let cpuEncoderPath = '';
-
-/** Before a WASM session: switch to the CPU encoder, re-downloading only if it is a different file. */
+/** Before a WASM session: switch to the CPU encoder, loading it only if it is a different file. */
 function useCpuEncoder() {
-  if (!modelUrls || !manifest) return;
-  const url = new URL(cpuEncoderPath + '?v=' + manifest.version, modelUrls.encoder).href;
-  if (url !== modelUrls.encoder) {
-    modelUrls.encoder = url;
+  const cpu = encoderFile(manifest!, false);
+  if (cpu.path !== encoderInUse?.path) {
+    encoderInUse = cpu;
     modelBytes = null;
   }
 }
 
-async function createModels(provider: Provider): Promise<Models> {
-  if (!modelBytes && modelUrls) {
-    modelBytes = {
-      encoder: new Uint8Array(await fetchCached(modelUrls.encoder, modelUrls.cache, 'encoder')),
-      detector: new Uint8Array(await fetchCached(modelUrls.detector, modelUrls.cache, 'detector')),
-    };
-  }
-  if (!modelBytes) throw new Error('Models not loaded');
-  const options: ort.InferenceSession.SessionOptions = { executionProviders: [provider], graphOptimizationLevel: 'all' };
-  const encoder = await ort.InferenceSession.create(modelBytes.encoder, options);
-  const detector = await ort.InferenceSession.create(modelBytes.detector, options);
+const CPU: Placement = { encoder: 'wasm', detector: 'wasm' };
+const usesGPU = (on: Placement) => on.encoder === 'webgpu' || on.detector === 'webgpu';
+
+async function createModels(on: Placement): Promise<Models> {
+  modelBytes ??= { encoder: new Uint8Array(await load(encoderInUse!, 'encoder')), detector: new Uint8Array(await load(detectorFile(manifest!), 'detector')) };
+  const create = (bytes: Uint8Array, provider: Provider) => ort.InferenceSession.create(bytes, { executionProviders: [provider], graphOptimizationLevel: 'all' });
+  const encoder = await create(modelBytes.encoder, on.encoder);
+  const detector = await create(modelBytes.detector, on.detector);
   // Warm up so the first card is not penalized by shader compilation.
   await encoder.run({ [encoder.inputNames[0]]: new ort.Tensor('float32', new Float32Array(3 * 224 * 224), [1, 3, 224, 224]) });
   const size = manifest!.detector.size;
   await detector.run({ [detector.inputNames[0]]: new ort.Tensor('float32', new Float32Array(3 * size * size), [1, 3, size, size]) });
-  return { provider, encoder, detector };
+  return { on, encoder, detector };
 }
 
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -131,25 +91,16 @@ async function init(msg: Extract<ToWorker, { type: 'init' }>) {
   manifest = msg.manifest;
   ort.env.wasm.wasmPaths = new URL('ort/', msg.baseUrl.replace(/bundle\/?$/, '')).href;
   // iOS/iPadOS (every browser there is WebKit): the tab memory limit is tight, so single-threaded
-  // WASM and no WebGPU.
+  // WASM, and WebGPU at most for the detector: with both models on it, an iPhone closed the page in every scan.
   const ios = isIOS();
   if (ios) ort.env.wasm.numThreads = 1;
   const gpu = (navigator as Navigator & { gpu?: unknown }).gpu;
-  const tryGPU = msg.preferWebGPU && !!gpu && !ios;
-  const cacheName = `tcg-bundle-${manifest.version}`;
-  const base = msg.baseUrl.endsWith('/') ? msg.baseUrl : msg.baseUrl + '/';
-  const v = '?v=' + manifest.version;
-  // WebGPU runs the fp16 encoder, WASM the int8 one; both use the fp16 detector (each where the bundle has it).
-  cpuEncoderPath = manifest.encoder.int8?.path ?? manifest.encoder.fp16?.path ?? manifest.encoder.path;
-  const encoderPath = tryGPU ? manifest.encoder.fp16?.path ?? manifest.encoder.path : cpuEncoderPath;
-  const detectorPath = manifest.detector.fp16?.path ?? manifest.detector.path;
-  debug('init', { threads: ort.env.wasm.numThreads ?? 'default', encoder: encoderPath, detector: detectorPath, tryGPU });
-  modelUrls = { encoder: base + encoderPath + v, detector: base + detectorPath + v, cache: cacheName };
-  const [encoder, detector, vectors] = await Promise.all([
-    fetchCached(modelUrls.encoder, cacheName, 'encoder'),
-    fetchCached(modelUrls.detector, cacheName, 'detector'),
-    fetchCached(base + manifest.gallery.path + v, cacheName, 'gallery'),
-  ]);
+  const wanted: Placement = !gpu ? CPU : ios ? { encoder: 'wasm', detector: msg.phoneCompute === 'detector' ? 'webgpu' : 'wasm' }
+    : msg.preferWebGPU ? { encoder: 'webgpu', detector: 'webgpu' } : CPU;
+  base = msg.baseUrl.endsWith('/') ? msg.baseUrl : msg.baseUrl + '/';
+  encoderInUse = encoderFile(manifest, wanted.encoder === 'webgpu');
+  debug('init', { threads: ort.env.wasm.numThreads ?? 'default', encoder: encoderInUse.path, detector: detectorFile(manifest).path, on: wanted });
+  const [encoder, detector, vectors] = await Promise.all([load(encoderInUse, 'encoder'), load(detectorFile(manifest), 'detector'), load(galleryFile(manifest), 'gallery')]);
   modelBytes = { encoder: new Uint8Array(encoder), detector: new Uint8Array(detector) };
   // iOS: int8 gallery rows (~9 MB instead of ~37 MB float32); top-1 parity is unit-tested.
   galleryIdentities = msg.identities;
@@ -158,9 +109,9 @@ async function init(msg: Extract<ToWorker, { type: 'init' }>) {
     : Gallery.fromFloat16(vectors, manifest.gallery.dimension, msg.identities);
   post({ type: 'progress', stage: 'sessions' });
   let fallbackReason: string | undefined;
-  if (tryGPU) {
+  if (usesGPU(wanted)) {
     try {
-      models = await createModels('webgpu');
+      models = await createModels(wanted);
     } catch (err) {
       fallbackReason = `WebGPU unavailable: ${(err as Error).message}`;
     }
@@ -169,11 +120,11 @@ async function init(msg: Extract<ToWorker, { type: 'init' }>) {
   }
   if (!models) {
     useCpuEncoder();
-    models = await createModels('wasm');
+    models = await createModels(CPU);
   }
-  if (models.provider === 'wasm') modelBytes = null; // nothing left to fall back to
-  void dropOldCaches(cacheName);
-  post({ type: 'ready', provider: models.provider, fallbackReason, loadMs: performance.now() - started });
+  if (!usesGPU(models.on) || ios) modelBytes = null; // nothing left to fall back to, or no memory to keep it
+  void dropOldModels(base, modelFiles(manifest));
+  post({ type: 'ready', provider: models.on.encoder, detector: models.on.detector, threads: ort.env.wasm.numThreads ?? 1, downloaded, fallbackReason, loadMs: performance.now() - started });
 }
 
 /** Run with the current provider; on a WebGPU failure, fall back to WASM once and retry. */
@@ -182,10 +133,10 @@ async function runWithFallback<T>(fn: (m: Models) => Promise<T>): Promise<T> {
   try {
     return await fn(models);
   } catch (err) {
-    if (models.provider !== 'webgpu') throw err;
+    if (!usesGPU(models.on)) throw err;
     const reason = `WebGPU inference failed: ${(err as Error).message}`;
     useCpuEncoder();
-    models = await createModels('wasm');
+    models = await createModels(CPU);
     modelBytes = null;
     post({ type: 'provider-fallback', provider: 'wasm', reason });
     return fn(models);
@@ -342,12 +293,17 @@ async function extract(msg: Extract<ToWorker, { type: 'extract' }>) {
 }
 
 /** The readers run on the CPU path everywhere: small, rarely needed, and the GPU sessions stay as they are. */
-function onDemand(variant: () => { path: string }): () => Promise<ort.InferenceSession> {
+function onDemand(variant: () => ModelFile): () => Promise<ort.InferenceSession> {
   let session: Promise<ort.InferenceSession> | null = null;
   return () => {
-    const base = modelUrls!.detector.slice(0, modelUrls!.detector.indexOf(manifest!.detector.fp16?.path ?? manifest!.detector.path));
-    session ??= fetchCached(`${base}${variant().path}?v=${manifest!.version}`, modelUrls!.cache, 'reader')
-      .then((bytes) => ort.InferenceSession.create(new Uint8Array(bytes), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }));
+    session ??= (async () => {
+      const file = variant();
+      debug('reader:load', { file: file.path });
+      const bytes = await load(file, 'reader');
+      const created = await ort.InferenceSession.create(new Uint8Array(bytes), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+      debug('reader:ready', { file: file.path });
+      return created;
+    })();
     session.catch(() => { session = null; });
     return session;
   };
@@ -378,8 +334,8 @@ async function readZone(msg: Extract<ToWorker, { type: 'read-printing' }>) {
     reading = await readPixels(warpRegion(capture.image, source.quad, CARD.width, CARD.height, ZONE), msg.codes);
   }
   const ms = Math.round(performance.now() - started);
-  debug('printing', { code: reading?.code, edition: reading?.edition, ms });
-  post({ type: 'printing-read', requestId: msg.requestId, reading, ms });
+  debug('printing', { code: reading?.code, edition: reading?.edition, ms, ...readSteps });
+  post({ type: 'printing-read', requestId: msg.requestId, reading, ms, steps: readSteps });
 }
 
 let readStampPart: ReturnType<typeof stampReader> | null = null;
@@ -422,12 +378,15 @@ async function readMark(msg: Extract<ToWorker, { type: 'read-mark' }>) {
   post({ type: 'printing-read', requestId: msg.requestId, reading, ms });
 }
 
+/** Where the time of the latest reading went. */
+let readSteps: ReadSteps | undefined;
 async function readPixels(zone: RGBImage, codes: string[]): Promise<PrintingReading> {
   let strips = 0;
+  debug('printing:start');
   const started = performance.now(), texts = manifest!.textDetector ? textBoxes(await textMap(zone), zone, ZONE) : [], detected = performance.now();
   const lines = gaps(zone, ZONE), found = performance.now();
-  const reading = await readPrinting((places) => { strips += places.length; return runTextModel(stripTensor(zone, places), places.length, INPUT); }, manifest!.printing!.characters, codes, { texts, gaps: lines });
-  debug('printing-steps', { detectMs: Math.round(detected - started), gapsMs: Math.round(found - detected), readMs: Math.round(performance.now() - found), strips });
+  const reading = await readPrinting((places) => { strips += places.length; debug('printing:strips', { count: places.length, total: strips }); return runTextModel(stripTensor(zone, places), places.length, INPUT); }, manifest!.printing!.characters, codes, { texts, gaps: lines });
+  readSteps = { detectMs: Math.round(detected - started), gapsMs: Math.round(found - detected), stripsMs: Math.round(performance.now() - found), strips };
   return reading;
 }
 

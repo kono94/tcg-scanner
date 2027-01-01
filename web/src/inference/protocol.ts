@@ -2,6 +2,7 @@
 // Every job carries its capture ID (and instance revision) so obsolete results can be dropped.
 import type { Hit } from '../recognition/gallery';
 import type { PrintingReading } from '../recognition/printing';
+import type { PhoneCompute } from './compute';
 import type { CardMark } from '../recognition/policy';
 import type { StampTemplate } from '../recognition/stamp';
 import type { Quad } from '../vision/image';
@@ -38,6 +39,8 @@ export interface BundleManifest {
   games?: string[];
   /** Official logo per game for the game picker; `monochromeDark`: black artwork, inverted on dark backgrounds. */
   logos?: Record<string, { path: string; sha256: string; monochromeDark?: boolean }>;
+  /** Content hash of every part of the bundle. */
+  components: Record<'encoder' | 'detector' | 'gallery' | 'catalog' | 'prices', string>;
   catalog: string;
   prices: string;
   /** Date of the bundled prices; the server's weekly prices replace them unless older. */
@@ -45,8 +48,11 @@ export interface BundleManifest {
   thresholds_calibrated: boolean;
 }
 
+/** Where the time of reading a card went: finding its texts, finding the gaps in its frame, reading strips (and how many). */
+export interface ReadSteps { detectMs: number; gapsMs: number; stripsMs: number; strips: number }
+
 export type ToWorker =
-  | { type: 'init'; baseUrl: string; manifest: BundleManifest; identities: string[]; preferWebGPU: boolean }
+  | { type: 'init'; baseUrl: string; manifest: BundleManifest; identities: string[]; preferWebGPU: boolean; phoneCompute: PhoneCompute }
   | { type: 'detect'; captureId: number; bitmap: ImageBitmap }
   /** `games`: search only gallery rows of these games (null: all). */
   | { type: 'recognize'; captureId: number; instanceId: string; revision: number; quad: Quad; games: string[] | null }
@@ -79,7 +85,8 @@ export type RecognitionStep = 'rectified' | 'embedded' | 'searched';
 
 export type FromWorker =
   | { type: 'progress'; stage: string; loaded?: number; total?: number }
-  | { type: 'ready'; provider: Provider; fallbackReason?: string; loadMs: number }
+  /** `provider` runs the encoder, `detector` the detector. `downloaded`: bytes of models that came from the server instead of the device's store. */
+  | { type: 'ready'; provider: Provider; detector: Provider; threads: number; downloaded: number; fallbackReason?: string; loadMs: number }
   | { type: 'detected'; captureId: number; width: number; height: number; boxes: OrientedBox[]; quads: Quad[]; ms: number }
   | { type: 'step'; captureId: number; instanceId: string; revision: number; step: RecognitionStep; crop?: ImageBitmap; at: number }
   | { type: 'recognized'; captureId: number; instanceId: string; revision: number; hits: Hit[]; quality: Quality; ms: { rectify: number; embed: number; search: number } }
@@ -88,7 +95,7 @@ export type FromWorker =
   | { type: 'searched'; requestId: number; hits: Hit[] }
   /** canonical: PNG (exact encoder-contract pixels); display/thumb/zone (set code and edition line in full detail): JPEG. */
   | { type: 'extracted'; requestId: number; canonical: Blob; display: Blob; thumb: Blob; zone?: Blob; quality: Quality; appearance: string }
-  | { type: 'printing-read'; requestId: number; reading: PrintingReading | null; ms: number }
+  | { type: 'printing-read'; requestId: number; reading: PrintingReading | null; ms: number; steps?: ReadSteps }
   | { type: 'fingerprinted'; requestId: number; appearance: string }
   | { type: 'encoded'; requestId: number; blob: Blob }
   | { type: 'debug'; stage: string; data: Record<string, unknown> }

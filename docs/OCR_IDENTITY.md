@@ -44,7 +44,9 @@ Single cards held in the hand, tilted under the phone's light (21 views of 2027-
 Python reads 15 codes. The others are blurred, dark or badly outlined.
 
 Cost: 6 strips per card on average, at most about 20. In desktop Chrome limited to one thread, as the app does on iPhones, 11 cards took
-0.5 s in the median and 2.2 s at most; the text detector takes about as long as one strip. Not measured on a phone.
+0.5 s in the median and 2.2 s at most; the text detector takes about as long as one strip.
+On one iPhone (14 readings of 2027-01-01, times from the uploads, first reading after the start left out): 0.4 to 3.5 s, 1.9 s in the median;
+the slow ones are mostly cards whose code is not found at once or cannot be read.
 
 Finding the line on its own: the detector alone led to 79 of the 103 codes (it misses faint print), the gaps alone to 90.
 On catalog images with a code printed on them, tilted, blurred and compressed (synthetic, 24 per layout), both read nearly all codes of effect, spell, trap, fusion, ritual,

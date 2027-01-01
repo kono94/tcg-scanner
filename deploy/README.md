@@ -158,7 +158,8 @@ ssh user@VPS 'cd /opt/stacks/scanner && docker compose exec prices rm -f /data/p
 ## Training uploads
 
 "Share scans to improve recognition" is on by default in the app and can be turned off in
-Settings. With it on, each capture with at least one detected card (`/api/capture`) and each
+Settings. With it on, each capture with at least one detected card (`/api/capture`, with technical
+notes: times, errors, how the last visit ended) and each
 correction (`/api/feedback`) is POSTed to the scanner origin. The scanner Caddy forwards
 `/api/*` to the `uploads` service (`scanner/upload-service/server.py`, stock
 `python:3.15-alpine`, no build), which validates JPEG/JSON, limits sizes (8 MB per capture, 2 MB per

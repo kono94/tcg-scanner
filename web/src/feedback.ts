@@ -2,6 +2,7 @@
 // examples (/api/feedback) and captures with their detections (/api/capture). The dev server stores them
 // under datasets/sources/phone/; a deployment's upload service (deploy/scanner/upload-service) on the VPS.
 // Callers check the setting; uploads never block or break scanning.
+import type { Note } from './diagnostics';
 import type { CardInstance } from './session/page';
 
 export interface FeedbackContext {
@@ -86,8 +87,8 @@ export async function uploadCapture(jpeg: Blob, meta: {
   captureSize: { width: number; height: number }; quads: number[][][]; scores: number[]; bundleVersion: string;
   cameraMock: boolean; workflow: string; page: number | null;
   captureId: string; sessionId: string; sourceVisitId: string; userAgent: string; provider: string | null;
-  /** How long reading took on the cards since the previous upload; this capture is not read yet. */
-  readTimes: number[];
+  /** How an iPhone computes (Settings), and the technical notes since the previous upload; this capture is not recognized yet. */
+  compute: string; notes: readonly Note[];
 }): Promise<void> {
   const body = {
     schema_version: 1, kind: 'scanner_capture', label_origin: 'detector_proposals_unverified',
@@ -95,7 +96,8 @@ export async function uploadCapture(jpeg: Blob, meta: {
     bundle_version: meta.bundleVersion, camera: meta.cameraMock ? 'test_video' : 'camera', workflow: meta.workflow,
     page: meta.page, test_run: isTestRun(), created_at: new Date().toISOString(),
     capture_id: meta.captureId, scan_session_id: meta.sessionId, source_visit_id: meta.sourceVisitId,
-    device: { user_agent: meta.userAgent, execution_provider: meta.provider, read_ms_since_last_upload: meta.readTimes },
+    device: { user_agent: meta.userAgent, execution_provider: meta.provider, phone_compute: meta.compute },
+    app_version: __APP_VERSION__, notes_since_last_upload: meta.notes,
   };
   try {
     await fetch('/api/capture?meta=' + encodeURIComponent(JSON.stringify(body)), { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: jpeg });

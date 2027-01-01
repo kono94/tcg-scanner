@@ -165,16 +165,17 @@ test('the progress panel stays up while the card is read', async ({ page }) => {
   await expect(panel).toHaveCount(0);
 });
 
-test('a shared scan carries the reading times of the scans before it', async ({ page }) => {
+test('a shared scan carries the technical notes of the scans before it', async ({ page }) => {
   const sent: any[] = [];
   await page.route('**/api/capture?*', (r) => { sent.push(JSON.parse(new URL(r.request().url()).searchParams.get('meta')!)); return r.fulfill({ status: 204 }); });
   await scan(page, [null]);
   await expect.poll(() => sent.length, { timeout: 60000 }).toBe(1);
-  expect(sent[0].device.read_ms_since_last_upload).toEqual([]);
+  const whats = (i: number) => sent[i].notes_since_last_upload.map((n: any) => n.what);
+  expect(whats(0)).toContain('boot');
   await expect(page.getByRole('dialog', { name: 'Card 1', exact: true })).toBeVisible({ timeout: 60000 });
-  await page.evaluate(() => (window as any).tcgDebug.recognizer.readTimes.push(740));
   await page.getByRole('button', { name: 'Drop this scan' }).click();
   await page.getByRole('button', { name: 'Scan now' }).click();
   await expect.poll(() => sent.length, { timeout: 60000 }).toBe(2);
-  expect(sent[1].device.read_ms_since_last_upload).toEqual([740]);
+  expect(whats(1)).not.toContain('boot');
+  expect(sent[1].device.phone_compute).toBe('single');
 });

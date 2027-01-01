@@ -249,7 +249,7 @@ reload a connected phone. Capture/page breadcrumbs carry what is alive on the UI
 (display crops, still image, batch backlog); WebKit exposes no heap size.
 
 "Share scans to improve recognition" (Settings → Advanced, **on by default**, can be turned off) POSTs each
-capture with at least one detected card (JPEG plus detections, browser and how many milliseconds reading the previous cards took) to `/api/capture`, and each user
+capture with at least one detected card (JPEG plus detections, browser and the technical notes since the previous upload) to `/api/capture`, and each user
 correction (crop plus decision) to `/api/feedback`. The dev server stores them under
 `datasets/sources/phone/{captures,feedback}/<date>/` (automated runs: `runs/*-tests/`); a deployment
 sends them to the upload service on the VPS ([deploy/README.md](../deploy/README.md)).
@@ -257,6 +257,23 @@ New uploads also carry persistent scan-session, capture and source-visit IDs,
 plus reported browser user agent and execution provider. A source visit is one
 document load; repeated physical views across visits must still be grouped during
 dataset review. Uploaded geometry is an unverified detector proposal, not a label.
+
+The notes (`notes_since_last_upload`, `src/diagnostics.ts`) say how long loading, detecting, recognizing and reading
+took, how many MB of models were downloaded, which provider and how many threads were used, errors, and whether the
+last visit ended cleanly or was killed, with its last breadcrumbs. They stay in memory and are sent only with a shared capture.
+
+## Model files and updates
+
+Each model file is kept in Cache Storage under its content hash (`src/inference/model-store.ts`), so an update downloads
+only the files that changed. Files the current bundle does not use are deleted once the models are ready. Identical files
+from the per-bundle stores of earlier app versions (`tcg-bundle-*`) are taken over, and those stores deleted.
+
+On iPhones and iPads the models run on one WASM thread. Settings → Advanced offers WASM or, as a
+test, WebGPU, which there runs the detector only. If the page dies on screen with it, the next start goes back to the CPU (`src/inference/compute.ts`).
+Tried on one iPhone on 2027-01-01: with detector and encoder on WebGPU the page was closed in all 4 scans, after the card
+was recognized and before its reading finished. With the detector only it was closed in the 4th scan, at the same point, with
+high-resolution photos on; the detector took a third of the time, but recognizing and reading took longer than with WASM just
+before (the phone may have been warm). Memory is the likely cause; WebKit does not report it.
 
 ## Card backs
 

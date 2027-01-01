@@ -18,6 +18,9 @@ and the Pokémon same-artwork groups. Rows and the other models are unchanged; 8
 Bundle `c00b0303eca174b5` adds the text detector of the printing reader (`text-detector.fp16.onnx`, 1.0 MB, loaded on first use);
 everything else is unchanged.
 
+Bundle `2945a5e1c9118ed7` only replaces the fp16 encoder: its resized position table is stored as a constant. The file before
+failed on WebGPU with onnxruntime-web 1.31.1 (bicubic Resize in fp16), so browsers fell back to WASM.
+
 | Content | Rows / entries |
 | --- | --- |
 | Pokémon + One Piece card rows (EN, with German Pokémon versions) | 24,581 |
@@ -63,7 +66,8 @@ converted from; the app does not download them when the manifest lists fp16 copi
 `scripts/release/compare_model_precisions.py` writes the fp16 models and
 `models/browser-export/gpu-20261017/precision_report.json`. Conversion:
 `onnxruntime.transformers.float16` with float32 inputs/outputs; the encoder's final L2
-normalization stays float32 (in fp16 its epsilon underflows and the embedding becomes NaN).
+normalization stays float32 (in fp16 its epsilon underflows and the embedding becomes NaN), and its resized
+position table, which depends on the input size only, is stored as a constant.
 
 - Encoder, 298 AI-reviewed real query crops (188 train / 24 val / 86 test) against the
   bundle gallery: fp32, fp16 and int8 each rank the exact ID first for 292 and within the
@@ -80,8 +84,9 @@ normalization stays float32 (in fp16 its epsilon underflows and the embedding be
   CPU path uses int8.
 
 These are retrieval and corner diagnostics on repeated video views with AI-reviewed labels,
-not scanner accuracy. In-browser WebGPU execution of the fp16 models, iPhone memory and phone
-latency are unverified. `npm run typecheck`, 122 web unit/parity tests, 80 Python tests and
+not scanner accuracy. In desktop Chrome on an Apple GPU, the 298 query crops (resized in the page) gave the exact ID first for 245 with the
+fp16 encoder on WebGPU and 244 with int8 on WASM, the same first hit for 295; one card took about 50 instead of 250 ms, detection about
+100 instead of 570 ms. What one iPhone did with WebGPU is in `web/README.md`. `npm run typecheck`, 122 web unit/parity tests, 80 Python tests and
 the 9 Playwright flows (desktop Chrome, test-video camera mock) pass.
 
 The detector is re-exported from its `.pt` weights at every build, which yields new ONNX

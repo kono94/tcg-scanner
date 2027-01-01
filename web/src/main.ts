@@ -23,6 +23,8 @@ import { KEEP_OPEN } from './recognition/checklist';
 import { visibleRegion } from './ui/geometry';
 import { captureFeedback, primeCaptureFeedback } from './ui/haptics';
 import { isWithin, RouteHistory } from './ui/history';
+import { note, takeNotes } from './diagnostics';
+import { computeAtStart } from './inference/compute';
 import { InstallOffer, isIOS } from './ui/install';
 import { Presenter } from './ui/presenter';
 import { loadSettings, saveSettings, type Settings } from './ui/settings';
@@ -44,12 +46,20 @@ async function boot() {
   applyTheme(settings.theme);
   const view = new View(root);
   view.renderBoot('Loading catalog');
+  if (isIOS()) {
+    const compute = computeAtStart(settings.phoneCompute);
+    if (compute !== settings.phoneCompute) {
+      note('compute-reset', { was: settings.phoneCompute });
+      settings.phoneCompute = compute;
+      saveSettings(settings);
+    }
+  }
   let manifest: BundleManifest;
   let catalog: Catalog;
   let identities: string[];
   try {
     manifest = await (await fetch(BUNDLE + 'manifest.json', { cache: 'no-store' })).json();
-    const cat = (await (await fetch(`${BUNDLE}${manifest.catalog}?v=${manifest.version}`)).json()) as { cards: CatalogCard[]; gallery_identities?: string[] };
+    const cat = (await (await fetch(`${BUNDLE}${manifest.catalog}?v=${manifest.components.catalog.slice(0, 16)}`)).json()) as { cards: CatalogCard[]; gallery_identities?: string[] };
     catalog = new Catalog(cat.cards);
     // Search rows: cards with a reference image. Other language versions (e.g. German) are catalog-only.
     identities = cat.gallery_identities ?? cat.cards.map((c) => c.id);
@@ -57,8 +67,8 @@ async function boot() {
     view.renderBoot(`Model bundle not found. Run scripts/release/build_browser_bundle.py first. (${(err as Error).message})`, true);
     return;
   }
-  const recognizer = new WorkerRecognizer(BUNDLE, manifest, identities, settings.preferWebGPU);
-  const prices = new SnapshotPriceService({ url: `${BUNDLE}${manifest.prices}?v=${manifest.version}`, date: manifest.prices_date }, () => settings.priceMarket);
+  const recognizer = new WorkerRecognizer(BUNDLE, manifest, identities, settings.preferWebGPU, settings.phoneCompute);
+  const prices = new SnapshotPriceService({ url: `${BUNDLE}${manifest.prices}?v=${manifest.components.prices.slice(0, 16)}`, date: manifest.prices_date }, () => settings.priceMarket);
   // Games to recognize: the selection, limited to games this bundle has (never empty).
   const bundleGames = manifest.games ?? [...new Set(catalog.games())];
   const games = () => {
@@ -92,7 +102,7 @@ async function boot() {
     batch.kick();
     app.render();
   };
-  recognizer.onCrash = (message) => trace('worker-crash', { message });
+  recognizer.onCrash = (message) => { note('worker-crash', { message: message.slice(0, 200) }); trace('worker-crash', { message }); };
   if (import.meta.env.DEV) {
     // Dev-only hook for parity checks of the in-browser detection path.
     (window as unknown as { tcgDebug: unknown }).tcgDebug = {
@@ -1074,7 +1084,7 @@ export class App {
       void uploadCapture(jpeg, { captureSize: size, quads: quads.map((q) => q.map((p) => [+p[0].toFixed(1), +p[1].toFixed(1)])), scores: scores.map((x) => +x.toFixed(3)),
         bundleVersion: this.manifest.version, cameraMock: provenance?.cameraMock ?? !!this.camera?.mock, workflow, page,
         captureId: provenance?.captureId ?? String(captureId), sessionId: provenance?.sessionId ?? currentSession(),
-        sourceVisitId: this.sourceVisitId, userAgent: navigator.userAgent, provider: this.recognizer.status.provider, readTimes: this.recognizer.readTimes.splice(0) });
+        sourceVisitId: this.sourceVisitId, userAgent: navigator.userAgent, provider: this.recognizer.status.provider, compute: this.settings.phoneCompute, notes: takeNotes() });
     } catch (err) {
       trace('capture-upload', { error: (err as Error).message });
     }

@@ -22,7 +22,7 @@ import { cardNumber, holdings, isSingle, needsUserFirst, potentialAmount, priced
 import type { BatchStatus } from '../batch/session';
 import { confirmDialog, promptDialog } from './dialog';
 import { surroundings, ZoomView, type ZoomMark } from './zoom';
-import type { InstallHint } from './install';
+import { isIOS, type InstallHint } from './install';
 
 export interface AppSnapshot {
   scanSession: ScanSession | null;
@@ -1383,11 +1383,14 @@ export class View {
       s.settings.mode === 'repeat' ? s.settings.cooldownMs : 0,
       (v) => (v ? { mode: 'repeat', cooldownMs: v } : { mode: s.settings.mode === 'repeat' ? 'auto' : s.settings.mode }));
     select(adv, 'Motion tolerance', 'tolerance', [['sensitive', 'Sensitive'], ['normal', 'Normal'], ['relaxed', 'Relaxed']]);
-    select(adv, 'GPU inference (reload to apply)', 'preferWebGPU', [[true, 'WebGPU if available'], [false, 'WASM only']]);
+    if (isIOS()) {
+      select(adv, 'Inference (reload to apply)', 'phoneCompute', [['single', 'WASM'], ['detector', 'WebGPU']]);
+      adv.append(el('div', 'k', 'WebGPU is a test. If the app crashes with it, it goes back to WASM.'));
+    } else select(adv, 'GPU inference (reload to apply)', 'preferWebGPU', [[true, 'WebGPU if available'], [false, 'WASM only']]);
     select(adv, 'Diagnostics', 'diagnostics', [[false, 'Off'], [true, 'On']]);
     select(adv, 'Share scans to improve recognition', 'saveCaptures', [[true, 'On'], [false, 'Off']]);
     select(adv, 'High-resolution photos (experimental): reads small print better, slower', 'photoCapture', [[false, 'Off'], [true, 'On']]);
-    adv.append(el('div', 'k', 'When on, photos of scans with cards and your corrections are sent to the scanner server to train future versions.'));
+    adv.append(el('div', 'k', 'When on, photos of scans with cards, your corrections and technical details (speed, errors, type of phone and browser) are sent to the scanner server to improve future versions.'));
     adv.append(el('div', 'k', `Runtime: ${s.runtime.provider ?? s.runtime.detail}${s.runtime.fallbackReason ? ` (${s.runtime.fallbackReason})` : ''} · bundle ${s.manifest.version}`));
     sheet.append(adv);
     return sheet;
